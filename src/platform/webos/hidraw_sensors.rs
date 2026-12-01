@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use punktfunk_core::quic::RichInput;
 
+use super::evdev::{WIRE_ACCEL_LSB_PER_G, WIRE_GYRO_LSB_PER_DEG_S};
 use super::{ioctl, proc_input};
 
 /// The USB input report's id, and the length the pad sends it at.
@@ -32,11 +33,6 @@ const CALIBRATION_REPORT_ID: u8 = 0x05;
 const CALIBRATION_REPORT_LEN: usize = 41;
 /// `HIDIOCGFEATURE(len)`'s number: `_IOC(_IOC_WRITE | _IOC_READ, 'H', 0x07, len)`.
 const HIDIOCGFEATURE: u32 = 0x07;
-
-/// The wire's units: the raw report scale the host's virtual pad is calibrated for — the same
-/// constants `evdev::pad` scales to.
-const WIRE_GYRO_LSB_PER_DEG_S: i64 = 20;
-const WIRE_ACCEL_LSB_PER_G: i64 = 10_000;
 
 /// `hid-playstation`'s fallback for an axis whose calibration is unusable: the sensor's full
 /// range over `i16::MAX`, in degrees/second and g.
@@ -96,32 +92,36 @@ impl Calibration {
         // Degrees/second the plus and minus readings span together.
         let speed_2x = i64::from(at(19) + at(21));
         let accel = [(at(23), at(25)), (at(27), at(29)), (at(31), at(33))];
+        let (gyro_wire, accel_wire) = (i64::from(WIRE_GYRO_LSB_PER_DEG_S), i64::from(WIRE_ACCEL_LSB_PER_G));
 
         let mut bias = [0; 6];
         let mut scale = [0; 6];
         for (i, span) in gyro_spans.into_iter().enumerate() {
             scale[i] = if span == 0 {
-                fixed(GYRO_RANGE_DEG_S * WIRE_GYRO_LSB_PER_DEG_S, i64::from(i16::MAX))
+                fixed(GYRO_RANGE_DEG_S * gyro_wire, i64::from(i16::MAX))
             } else {
-                fixed(speed_2x * WIRE_GYRO_LSB_PER_DEG_S, i64::from(span))
+                fixed(speed_2x * gyro_wire, i64::from(span))
             };
         }
         for (i, (plus, minus)) in accel.into_iter().enumerate() {
             let range_2g = plus - minus;
             if range_2g == 0 {
-                scale[3 + i] = fixed(ACCEL_RANGE_G * WIRE_ACCEL_LSB_PER_G, i64::from(i16::MAX));
+                scale[3 + i] = fixed(ACCEL_RANGE_G * accel_wire, i64::from(i16::MAX));
             } else {
                 bias[3 + i] = plus - range_2g / 2;
-                scale[3 + i] = fixed(2 * WIRE_ACCEL_LSB_PER_G, i64::from(range_2g));
+                scale[3 + i] = fixed(2 * accel_wire, i64::from(range_2g));
             }
         }
         Self { bias, scale }
     }
 
-    /// One report's raw `axes` in wire units, saturated to the wire's `i16`.
+    /// One report's raw `axes` in wire units, saturated to the wire's `i16`. Rounded toward zero,
+    /// as the kernel's `mult_frac` does: a shift would floor, and a resting pad's ±1 jitter would
+    /// then average half a count below zero on every axis. The divisor is a power of two, so this
+    /// still compiles to shifts.
     fn apply(&self, axes: [i16; 6]) -> [i16; 6] {
         std::array::from_fn(|i| {
-            let wire = (i64::from(i32::from(axes[i]) - self.bias[i]) * self.scale[i]) >> SCALE_SHIFT;
+            let wire = (i64::from(i32::from(axes[i]) - self.bias[i]) * self.scale[i]) / (1 << SCALE_SHIFT);
             wire.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16
         })
     }
@@ -339,6 +339,11 @@ mod tests {
         assert_eq!(out[2], 0, "the gyro is not re-biased: the firmware removed it");
         // +1 g on x and -1 g on y read 10,000 each way; the z offset (200) reads as zero.
         assert_eq!((out[3], out[4], out[5]), (10_000, -10_000, 0));
+        let rest = cal.apply([1, -1, 0, 0, 0, 0]);
+        assert_eq!(
+            rest[0], -rest[1],
+            "a count of jitter rounds the same way either side of zero"
+        );
     }
 
     #[test]
