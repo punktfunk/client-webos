@@ -184,22 +184,27 @@ pub struct Reader {
 
 impl Reader {
     /// Starts forwarding pad `pad`'s samples from the hidraw node at `path` through `send`, or
-    /// `None` when the node cannot be opened or the pad gives no calibration — uncalibrated counts
-    /// would aim wrong and drift, which is worse than no gyro.
+    /// `None` when the thread does not start.
+    ///
+    /// The thread opens the node and reads its calibration itself: that read is a USB round trip,
+    /// and the caller is the stream loop. A pad that gives no calibration gets no gyro, since
+    /// uncalibrated counts would aim wrong and drift.
     pub fn spawn(path: &str, pad: u8, send: impl Fn(RichInput) + Send + 'static) -> Option<Self> {
-        let fd = Fd::open(path)?;
-        let Some(report) = fd.calibration() else {
-            tracing::warn!("pad {pad}: no calibration from {path}; gyro not forwarded");
-            return None;
-        };
-        let calibration = Calibration::from_report(&report);
+        let path = path.to_owned();
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let thread = std::thread::Builder::new()
             .name("ds5-sensors".into())
-            .spawn(move || read_loop(&fd, &calibration, pad, &flag, &send))
+            .spawn(move || {
+                let Some(fd) = Fd::open(&path) else { return };
+                let Some(report) = fd.calibration() else {
+                    tracing::warn!("pad {pad}: no calibration from {path}; gyro not forwarded");
+                    return;
+                };
+                tracing::info!("pad {pad}: motion sensors read off the pad's hidraw node ({path})");
+                read_loop(&fd, &Calibration::from_report(&report), pad, &flag, &send);
+            })
             .ok()?;
-        tracing::info!("pad {pad}: motion sensors read off the pad's hidraw node ({path})");
         Some(Self {
             stop,
             thread: Some(thread),
