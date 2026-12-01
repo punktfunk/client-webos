@@ -52,6 +52,7 @@ use punktfunk_core::quic::RichInput;
 mod pad;
 
 use pad::Pad;
+pub(super) use pad::{WIRE_ACCEL_LSB_PER_G, WIRE_GYRO_LSB_PER_DEG_S};
 
 use super::ioctl;
 use super::keyboard;
