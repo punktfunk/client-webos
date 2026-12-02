@@ -187,8 +187,8 @@ fn is_pad_motion(abs: &[u8; 128], has_buttons: bool, vendor: impl FnOnce() -> u1
 /// The units the wire carries: the raw `DualSense` report scale the host's *virtual* pad is
 /// calibrated for, since the host injects inputtino's fixed calibration blob. Same convention as
 /// the Linux and Apple clients.
-const WIRE_GYRO_LSB_PER_DEG_S: i32 = 20;
-const WIRE_ACCEL_LSB_PER_G: i32 = 10_000;
+pub(crate) const WIRE_GYRO_LSB_PER_DEG_S: i32 = 20;
+pub(crate) const WIRE_ACCEL_LSB_PER_G: i32 = 10_000;
 
 /// `hid-playstation`'s own output scale, for a node that publishes no `resolution`.
 const DS_GYRO_RES_PER_DEG_S: i32 = 1024;

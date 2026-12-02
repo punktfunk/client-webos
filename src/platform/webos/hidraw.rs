@@ -100,7 +100,9 @@ impl Hidraw {
             .map(str::to_string)
     }
 
-    fn uniq(&self) -> Option<String> {
+    /// The node's `uniq`, lowercased — a pad's MAC, which `hid-playstation` also gives every
+    /// input node it publishes for the pad.
+    pub fn uniq(&self) -> Option<String> {
         self.string_ioctl(HIDIOCGRAWUNIQ)
             .map(|u| u.trim().to_ascii_lowercase())
             .filter(|u| !u.is_empty())
