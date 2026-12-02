@@ -352,6 +352,10 @@ fn capture(client: &NativeClient, stop: &AtomicBool, card: u32, node: &str, pad:
             return;
         }
     };
+    // Complexity 10 (libopus default) costs a fifth of a core on this SoC; 3 keeps voice clear.
+    if let Err(e) = mic.encoder_mut().set_complexity(3) {
+        tracing::debug!("pad {pad}: mic complexity not applied: {e}");
+    }
     tracing::info!(
         "pad {pad}: microphone captured from the pad's card ({}, {} ch)",
         source.name,
