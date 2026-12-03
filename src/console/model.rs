@@ -124,6 +124,8 @@ pub(crate) struct Service {
     art: Option<ArtReceiver>,
     /// Every ceremony still running: a second one must not orphan the first one's answer.
     pair: Vec<Receiver<PairOutcome>>,
+    /// The last `RequestAccess` and the flag that withdraws it, for its `CancelPair`.
+    pair_cancel: Option<(RequestKey, Arc<AtomicBool>)>,
     /// Set for the wake worker to see; taking it is how a cancel or a second wake stops it.
     wake_cancel: Option<Arc<AtomicBool>>,
     /// The console's input test is on: the menu pads feed it instead of the menu.
@@ -157,6 +159,7 @@ impl Service {
             games: None,
             art: None,
             pair: Vec::new(),
+            pair_cancel: None,
             wake_cancel: None,
             pad_test: false,
         }
@@ -358,7 +361,7 @@ impl Service {
             }),
             // The host parks this TV until its operator approves it, held to the advertised
             // fingerprint. The shell offers a request only for a host that has one; a host
-            // without one pairs by PIN. Never streams.
+            // without one pairs by PIN. Never streams. A `CancelPair` under `req` withdraws it.
             ConsoleCmd::RequestAccess {
                 addr,
                 port,
@@ -367,6 +370,8 @@ impl Service {
                 req,
             } => {
                 let pin = shared::parse_fp(&fp_hex).ok_or(punktfunk_core::PunktfunkError::InvalidArg("fingerprint"));
+                let cancel = Arc::new(AtomicBool::new(false));
+                self.pair_cancel = Some((req.clone(), cancel.clone()));
                 self.start_pair(addr, port, req, move |addr, port, id| {
                     pin.and_then(|pin| {
                         NativeClient::request_access(
@@ -376,11 +381,18 @@ impl Service {
                             pin,
                             &device_name,
                             budget::HOST_WAIT,
-                            None,
+                            Some(cancel),
                         )
                     })
                     .map_err(|e| crate::core::errors::access_message(&e))
                 });
+            }
+            // The Pair screen closed as it sent this, so the failure the withdrawal ends in
+            // lands on no screen.
+            ConsoleCmd::CancelPair { req } => {
+                if let Some((_, cancel)) = self.pair_cancel.take_if(|(r, _)| *r == req) {
+                    cancel.store(true, Ordering::SeqCst);
+                }
             }
             ConsoleCmd::SendLogs {
                 addr,
@@ -482,7 +494,6 @@ impl Service {
             // - `SetKeepAddress`: the shell offers keep-address on no webOS card.
             // - `LaunchLocal`: no row here is `local`.
             // - `SetHidden`, `FetchHidden`: `Device::hides` is off.
-            // - `CancelPair`: a request for access runs until the host answers or the wait ends.
             ConsoleCmd::RefreshRunning { .. }
             | ConsoleCmd::SetClipboard { .. }
             | ConsoleCmd::PromptAnswer { .. }
@@ -491,8 +502,7 @@ impl Service {
             | ConsoleCmd::SetKeepAddress { .. }
             | ConsoleCmd::LaunchLocal { .. }
             | ConsoleCmd::SetHidden { .. }
-            | ConsoleCmd::FetchHidden { .. }
-            | ConsoleCmd::CancelPair { .. } => {}
+            | ConsoleCmd::FetchHidden { .. } => {}
         }
     }
 
