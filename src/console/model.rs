@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use pf_client_core::display_targets::{Pick, Targets};
 use pf_console_ui::{
     ConsoleCmd, ConsoleHandles, HostAction, HostRow, LibraryGame, LibraryPhase, PairPhase, PairStatus, ProfilesAnswer,
-    RequestKey, SpeedPhase, Stale, WakeStatus,
+    RequestKey, SeatWake, SpeedPhase, Stale, WakeStatus,
 };
 use punktfunk_core::client::NativeClient;
 
@@ -124,6 +124,8 @@ pub(crate) struct Service {
     art: Option<ArtReceiver>,
     /// Every ceremony still running: a second one must not orphan the first one's answer.
     pair: Vec<Receiver<PairOutcome>>,
+    /// The last `RequestAccess` and the flag that withdraws it, for its `CancelPair`.
+    pair_cancel: Option<(RequestKey, Arc<AtomicBool>)>,
     /// Set for the wake worker to see; taking it is how a cancel or a second wake stops it.
     wake_cancel: Option<Arc<AtomicBool>>,
     /// The console's input test is on: the menu pads feed it instead of the menu.
@@ -157,6 +159,7 @@ impl Service {
             games: None,
             art: None,
             pair: Vec::new(),
+            pair_cancel: None,
             wake_cancel: None,
             pad_test: false,
         }
@@ -306,6 +309,8 @@ impl Service {
                 .or(h.mgmt_port)
                 .unwrap_or(DEFAULT_MGMT_PORT),
             can_wake: !online && !h.mac.is_empty(),
+            // OK on a sleeping host wakes it only while Auto-wake is on.
+            auto_wake_off: !self.store.with(|s| s.settings.auto_wake),
             // This client has no per-host clipboard flag; see `ConsoleCmd::SetClipboard`.
             clipboard_sync: false,
             // The shell offers no keep-address row on webOS; see `ConsoleCmd::SetKeepAddress`.
@@ -356,7 +361,7 @@ impl Service {
             }),
             // The host parks this TV until its operator approves it, held to the advertised
             // fingerprint. The shell offers a request only for a host that has one; a host
-            // without one pairs by PIN. Never streams.
+            // without one pairs by PIN. Never streams. A `CancelPair` under `req` withdraws it.
             ConsoleCmd::RequestAccess {
                 addr,
                 port,
@@ -365,6 +370,8 @@ impl Service {
                 req,
             } => {
                 let pin = shared::parse_fp(&fp_hex).ok_or(punktfunk_core::PunktfunkError::InvalidArg("fingerprint"));
+                let cancel = Arc::new(AtomicBool::new(false));
+                self.pair_cancel = Some((req.clone(), cancel.clone()));
                 self.start_pair(addr, port, req, move |addr, port, id| {
                     pin.and_then(|pin| {
                         NativeClient::request_access(
@@ -374,11 +381,18 @@ impl Service {
                             pin,
                             &device_name,
                             budget::HOST_WAIT,
-                            None,
+                            Some(cancel),
                         )
                     })
                     .map_err(|e| crate::core::errors::access_message(&e))
                 });
+            }
+            // The Pair screen closed as it sent this, so the failure the withdrawal ends in
+            // lands on no screen.
+            ConsoleCmd::CancelPair { req } => {
+                if let Some((_, cancel)) = self.pair_cancel.take_if(|(r, _)| *r == req) {
+                    cancel.store(true, Ordering::SeqCst);
+                }
             }
             ConsoleCmd::SendLogs {
                 addr,
@@ -458,7 +472,7 @@ impl Service {
                 fp_hex,
                 url,
             } => self.fetch_avatar(addr, mgmt, &fp_hex, url),
-            ConsoleCmd::WakeProfile { addr, mgmt, fp_hex, id } => self.wake_profile(addr, mgmt, &fp_hex, id),
+            ConsoleCmd::WakeProfile { addr, mgmt, fp_hex, id } => self.wake_profile(addr, mgmt, fp_hex, id),
             ConsoleCmd::SetProfile { key, profile } => self.set_profile(&key, profile),
             ConsoleCmd::SetScreen {
                 addr,
@@ -479,7 +493,7 @@ impl Service {
             // - `Install`: no title here carries `install` (see `to_model`), likewise.
             // - `SetKeepAddress`: the shell offers keep-address on no webOS card.
             // - `LaunchLocal`: no row here is `local`.
-            // - `SetHidden`, `FetchHidden`: `ConsoleOptions::hides` is off.
+            // - `SetHidden`, `FetchHidden`: `Device::hides` is off.
             ConsoleCmd::RefreshRunning { .. }
             | ConsoleCmd::SetClipboard { .. }
             | ConsoleCmd::PromptAnswer { .. }
@@ -580,17 +594,25 @@ impl Service {
             .ok();
     }
 
-    /// Start a profile's stopped seat. No answer: the shell polls the list until it is up.
-    fn wake_profile(&self, addr: String, mgmt: u16, fp_hex: &str, id: String) {
-        let Some(pin) = shared::parse_fp(fp_hex) else {
+    /// Start a profile's stopped seat. The shell polls the list until it is up; a seat that does
+    /// not start ends its wait, with why.
+    fn wake_profile(&self, addr: String, mgmt: u16, fp_hex: String, id: String) {
+        let Some(pin) = shared::parse_fp(&fp_hex) else {
             return;
         };
-        let identity = self.identity.clone();
+        let (identity, console) = (self.identity.clone(), self.handles.console.clone());
         std::thread::Builder::new()
             .name("punktfunk-webos-console-wakeseat".into())
             .spawn(move || {
                 if let Err(e) = profiles::wake(&addr, mgmt, &identity, pin, &id) {
                     tracing::info!(%addr, %id, error = ?e, "console: profile seat did not wake");
+                    // `classify` files a 403 as `NotPaired`. The shell wakes seats on paired hosts
+                    // only, so here it is the host's refusal.
+                    let answer = match e {
+                        LibraryError::NotPaired => SeatWake::Refused,
+                        e => SeatWake::Failed(e.phrase()),
+                    };
+                    console.set_seat_wake(&fp_hex, &id, answer);
                 }
             })
             .ok();
@@ -1437,6 +1459,7 @@ fn discovered_row(d: &DiscoveredHost) -> HostRow {
         online: true,
         mgmt_port: d.mgmt_port.unwrap_or(DEFAULT_MGMT_PORT),
         can_wake: false,
+        auto_wake_off: false,
         clipboard_sync: false,
         keep_addr: false,
         last_used: None,

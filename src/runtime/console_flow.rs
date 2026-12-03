@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use pf_client_core::console::{OverlayAction, PointerButton, PointerInput, SessionPhase};
 use pf_client_core::menu_nav::{MenuEvent, MenuNav, MenuSample, PadInfo};
 use pf_console_ui::{
-    Console, ConsoleEntry, ConsoleHandles, ConsoleOptions, InputSource, Key, PadTestState, Platform, Viewport,
+    Console, ConsoleEntry, ConsoleHandles, ConsoleOptions, Device, InputSource, Key, PadTestState, Platform, Viewport,
 };
 
 use super::*;
@@ -50,35 +50,34 @@ pub(super) fn run(
     let console_gl = bring_up(gl, window, true).context("console: GL host")?;
 
     let opts = ConsoleOptions {
-        device_name: "webOS TV".into(),
-        device_code: pf_client_core::trust::device_code(identity),
-        version: Some(format!(
-            "{} \u{b7} core {}",
-            crate::core::VERSION,
-            env!("PF_CORE_VERSION")
-        )),
-        system_keyboard: false,
-        tv: true,
-        spatial: false,
-        // The shell is the only UI: no "Controller-optimized UI" row to turn it off.
-        fallback_ui: false,
-        // NDL has no PyroWave; AV1 only where the Hello offers it (`VideoCaps::codec_prefs`).
-        pyrowave_ok: false,
-        av1_ok: crate::core::caps::video_caps()
-            .codec_prefs()
-            .contains(&crate::core::model::CodecPref::Av1),
-        // The HDR row turns on without asking first.
-        hdr_no_headroom: false,
+        device: Device {
+            platform: Platform::WebOS,
+            name: "webOS TV".into(),
+            code: pf_client_core::trust::device_code(identity),
+            version: format!("{} \u{b7} core {}", crate::core::VERSION, env!("PF_CORE_VERSION")),
+            system_keyboard: false,
+            tv: true,
+            spatial: false,
+            // The shell is the only UI: no "Controller-optimized UI" row to turn it off.
+            fallback_ui: false,
+            // NDL has no PyroWave; AV1 only where the Hello offers it (`VideoCaps::codec_prefs`).
+            pyrowave_ok: false,
+            av1_ok: crate::core::caps::video_caps()
+                .codec_prefs()
+                .contains(&crate::core::model::CodecPref::Av1),
+            // The HDR row turns on without asking first.
+            hdr_no_headroom: false,
+            screen: None,
+            // `Service` answers no `SetHidden` or `FetchHidden`: no title offers Hide for me.
+            hides: false,
+            ..Device::default()
+        },
         store: Some(store.clone()),
-        platform: Platform::WebOS,
         gpu_cache_bytes: crate::console::GPU_CACHE_BYTES,
-        screen: None,
         // The host's profile picker: `Service` answers its list, wake and pick.
         profiles: true,
         // `Service` has no password prompt: a locked profile is dialled as it stands.
         prompts_unlock: false,
-        // `Service` answers no `SetHidden` or `FetchHidden`: no title offers Hide for me.
-        hides: false,
         // The same list `run` set the language from, for the kit's own `set_languages`.
         languages: crate::platform::webos::device::ui_languages().to_vec(),
     };
@@ -98,7 +97,7 @@ pub(super) fn run(
         if let Ok(surface) = console_gl.surface(w, h) {
             console.warm_up(surface.canvas(), &Viewport::plain(w, h), |canvas| {
                 if let Some(mut gpu) = canvas.direct_context() {
-                    gpu.flush_submit_and_sync_cpu();
+                    let _ = gpu.flush_submit_and_sync_cpu();
                 }
             });
         }
@@ -334,8 +333,6 @@ pub(super) fn run(
                     title,
                     preset,
                     profile,
-                    // Request access is `ConsoleCmd::RequestAccess`: the shell never sets this.
-                    request_access: _,
                 } => {
                     let want = Launch {
                         addr,
@@ -356,23 +353,26 @@ pub(super) fn run(
                         // phase takes it down.
                         Err(e) => {
                             tracing::warn!("console: launch refused: {e:#}");
-                            console.session_phase(SessionPhase::Failed(&e.to_string()));
+                            console.session_phase(SessionPhase::Ended(
+                                pf_client_core::connect::ConnectOutcome::ConnectFailed(e.to_string()),
+                            ));
                         }
                     }
                 }
                 // Nothing to swap to: this client reveals its stream by LEAVING the console
                 // loop, so the hold ends when the launch commits rather than on this ask. The
-                // console offers the two shortcut actions on Android only.
+                // console offers the shortcut and launcher-file actions on Android only.
                 OverlayAction::ShowStream
                 | OverlayAction::PinShortcut { .. }
-                | OverlayAction::SaveLauncherFile { .. } => {}
+                | OverlayAction::SaveLauncherFile { .. }
+                | OverlayAction::SaveLauncherFiles { .. } => {}
                 OverlayAction::CancelConnect => {
                     // Dropping a pending connect, or abandoning a landed one, tears the session
                     // down off this thread. `|` so every slot is cleared.
                     let revealing = reveal.take().map(Reveal::abandon).is_some();
                     if connect.take().is_some() | revealing {
                         tracing::info!("console: connect cancelled");
-                        console.session_phase(SessionPhase::Ended(None));
+                        console.session_phase(SessionPhase::Ended(pf_client_core::connect::ConnectOutcome::Cancelled));
                     }
                 }
                 OverlayAction::Quit => {

@@ -15,13 +15,11 @@
 //! This owns the document while the console is up; the menu builds a fresh one, with a fresh
 //! [`StateWriter`], from `store::load` on every entry (`runtime::console_flow::run`).
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use pf_client_core::presets::SettingsOverlay;
 use pf_client_core::trust;
-use pf_console_ui::SettingsStore;
+use pf_console_ui::{PresetEntry, SettingsStore};
 
 use super::shared;
 use super::{Persisted, StateWriter};
@@ -105,30 +103,24 @@ impl SettingsStore for ConsoleStore {
     /// The document's catalog, in display order. Non-empty as soon as one game has its own
     /// settings: giving a game an override IS creating a profile here (`shared::bind_game_
     /// overrides`), which is what lets a TV with no desktop app beside it fill this list at all.
-    fn presets(&self) -> Vec<(String, String)> {
-        self.state
-            .lock()
-            .expect(POISONED)
-            .profiles
-            .iter()
-            .map(|p| (p.id.clone(), p.name.clone()))
-            .collect()
-    }
-
-    fn preset_overrides(&self) -> HashMap<String, SettingsOverlay> {
+    fn presets(&self) -> Vec<PresetEntry> {
         let state = self.state.lock().expect(POISONED);
         state
             .profiles
             .iter()
-            .map(|p| (p.id.clone(), p.overrides.clone()))
+            .map(|p| PresetEntry {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                overrides: p.overrides.clone(),
+            })
             .collect()
     }
 
-    fn known_hosts(&self) -> trust::KnownHosts {
+    fn known_hosts(&self) -> Arc<trust::KnownHosts> {
         let state = self.state.lock().expect(POISONED);
-        trust::KnownHosts {
+        Arc::new(trust::KnownHosts {
             hosts: state.known_hosts.iter().map(shared::to_shared_host).collect(),
-        }
+        })
     }
 }
 
