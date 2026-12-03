@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use pf_client_core::display_targets::{Pick, Targets};
 use pf_console_ui::{
     ConsoleCmd, ConsoleHandles, HostAction, HostRow, LibraryGame, LibraryPhase, PairPhase, PairStatus, ProfilesAnswer,
-    RequestKey, SpeedPhase, Stale, WakeStatus,
+    RequestKey, SeatWake, SpeedPhase, Stale, WakeStatus,
 };
 use punktfunk_core::client::NativeClient;
 
@@ -306,6 +306,7 @@ impl Service {
                 .or(h.mgmt_port)
                 .unwrap_or(DEFAULT_MGMT_PORT),
             can_wake: !online && !h.mac.is_empty(),
+            auto_wake_off: false,
             // This client has no per-host clipboard flag; see `ConsoleCmd::SetClipboard`.
             clipboard_sync: false,
             // The shell offers no keep-address row on webOS; see `ConsoleCmd::SetKeepAddress`.
@@ -458,7 +459,7 @@ impl Service {
                 fp_hex,
                 url,
             } => self.fetch_avatar(addr, mgmt, &fp_hex, url),
-            ConsoleCmd::WakeProfile { addr, mgmt, fp_hex, id } => self.wake_profile(addr, mgmt, &fp_hex, id),
+            ConsoleCmd::WakeProfile { addr, mgmt, fp_hex, id } => self.wake_profile(addr, mgmt, fp_hex, id),
             ConsoleCmd::SetProfile { key, profile } => self.set_profile(&key, profile),
             ConsoleCmd::SetScreen {
                 addr,
@@ -479,7 +480,8 @@ impl Service {
             // - `Install`: no title here carries `install` (see `to_model`), likewise.
             // - `SetKeepAddress`: the shell offers keep-address on no webOS card.
             // - `LaunchLocal`: no row here is `local`.
-            // - `SetHidden`, `FetchHidden`: `ConsoleOptions::hides` is off.
+            // - `SetHidden`, `FetchHidden`: `Device::hides` is off.
+            // - `CancelPair`: a request for access runs until the host answers or the wait ends.
             ConsoleCmd::RefreshRunning { .. }
             | ConsoleCmd::SetClipboard { .. }
             | ConsoleCmd::PromptAnswer { .. }
@@ -488,7 +490,8 @@ impl Service {
             | ConsoleCmd::SetKeepAddress { .. }
             | ConsoleCmd::LaunchLocal { .. }
             | ConsoleCmd::SetHidden { .. }
-            | ConsoleCmd::FetchHidden { .. } => {}
+            | ConsoleCmd::FetchHidden { .. }
+            | ConsoleCmd::CancelPair { .. } => {}
         }
     }
 
@@ -580,17 +583,25 @@ impl Service {
             .ok();
     }
 
-    /// Start a profile's stopped seat. No answer: the shell polls the list until it is up.
-    fn wake_profile(&self, addr: String, mgmt: u16, fp_hex: &str, id: String) {
-        let Some(pin) = shared::parse_fp(fp_hex) else {
+    /// Start a profile's stopped seat. The shell polls the list until it is up; a seat that does
+    /// not start ends its wait, with why.
+    fn wake_profile(&self, addr: String, mgmt: u16, fp_hex: String, id: String) {
+        let Some(pin) = shared::parse_fp(&fp_hex) else {
             return;
         };
-        let identity = self.identity.clone();
+        let (identity, console) = (self.identity.clone(), self.handles.console.clone());
         std::thread::Builder::new()
             .name("punktfunk-webos-console-wakeseat".into())
             .spawn(move || {
                 if let Err(e) = profiles::wake(&addr, mgmt, &identity, pin, &id) {
                     tracing::info!(%addr, %id, error = ?e, "console: profile seat did not wake");
+                    // `classify` files a 403 as `NotPaired`. The shell wakes seats on paired hosts
+                    // only, so here it is the host's refusal.
+                    let answer = match e {
+                        LibraryError::NotPaired => SeatWake::Refused,
+                        e => SeatWake::Failed(e.phrase()),
+                    };
+                    console.set_seat_wake(&fp_hex, &id, answer);
                 }
             })
             .ok();
@@ -1437,6 +1448,7 @@ fn discovered_row(d: &DiscoveredHost) -> HostRow {
         online: true,
         mgmt_port: d.mgmt_port.unwrap_or(DEFAULT_MGMT_PORT),
         can_wake: false,
+        auto_wake_off: false,
         clipboard_sync: false,
         keep_addr: false,
         last_used: None,
