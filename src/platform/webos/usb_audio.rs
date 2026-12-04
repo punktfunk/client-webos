@@ -238,12 +238,16 @@ pub fn spawn(
     // The pad's own card (`find_card`), and its hidraw node so the routing report reaches this pad.
     card: u32,
     node: String,
+    // Raised once the card's open has been tried, either way: the capture side waits for it.
+    settled: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Option<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("pad-usb-audio".into())
         .spawn(move || {
             let node = super::hidraw::Hidraw::open_wired(&node);
-            let sink = match PadSink::open(card) {
+            let opened = PadSink::open(card);
+            settled.store(true, std::sync::atomic::Ordering::Release);
+            let sink = match opened {
                 Ok(sink) => {
                     tracing::info!("pad audio: wired lanes on the pad's own card (hw:{},0)", sink.card);
                     sink
