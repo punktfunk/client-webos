@@ -48,14 +48,14 @@ rustls = { version = "0.23", features = ["aws_lc_rs"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 # Same revision for shared types.
-punktfunk-core = { git = "https://git.unom.io/unom/punktfunk", rev = "eac299c6e19d1a9e48bb70edd3612b972f3a6532", features = ["quic", "chacha-aws-lc-rs", "l10n"] }
-pf-client-core = { git = "https://git.unom.io/unom/punktfunk", rev = "eac299c6e19d1a9e48bb70edd3612b972f3a6532", default-features = false }
+punktfunk-core = { git = "https://git.unom.io/unom/punktfunk", rev = "3de45223061e7939937d49c0c9bc5790ae67a216", features = ["quic", "chacha-aws-lc-rs", "l10n"] }
+pf-client-core = { git = "https://git.unom.io/unom/punktfunk", rev = "3de45223061e7939937d49c0c9bc5790ae67a216", default-features = false }
 # The words the kit and the core show; this client reads the `client` and `console` parts too.
-pf-l10n = { git = "https://git.unom.io/unom/punktfunk", rev = "eac299c6e19d1a9e48bb70edd3612b972f3a6532", default-features = false, features = ["client", "console", "host"] }
+pf-l10n = { git = "https://git.unom.io/unom/punktfunk", rev = "3de45223061e7939937d49c0c9bc5790ae67a216", default-features = false, features = ["client", "console", "host"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-cros-codecs = { git = "https://git.unom.io/unom/punktfunk", rev = "eac299c6e19d1a9e48bb70edd3612b972f3a6532" }
-pf-console-ui = { git = "https://git.unom.io/unom/punktfunk", rev = "eac299c6e19d1a9e48bb70edd3612b972f3a6532", default-features = false, features = ["gl"] }
+cros-codecs = { git = "https://git.unom.io/unom/punktfunk", rev = "3de45223061e7939937d49c0c9bc5790ae67a216" }
+pf-console-ui = { git = "https://git.unom.io/unom/punktfunk", rev = "3de45223061e7939937d49c0c9bc5790ae67a216", default-features = false, features = ["gl"] }
 sdl3 = { version = "0.20", default-features = false }
 # Disable pkg-config: buildroot mangles the SDL prefix outside its sysroot.
 # build.rs supplies SDL3_PREFIX for direct linking.
