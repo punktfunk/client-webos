@@ -328,21 +328,19 @@ pub fn record_named<'a>(state: &'a Persisted, name: &str) -> Option<&'a crate::c
         .find(|h| trust::same_pin(&h.fp_hex, name) == Some(true))
 }
 
-/// Holds `pin` as the ML-DSA-87 pin of the record named `name`. Reports whether it changed:
+/// Holds `pin` as the ML-DSA-87 pin of every record named `name`. Reports whether one changed:
 /// a host no record names keeps nothing.
 pub fn keep_pq_pin(state: &mut Persisted, name: &str, pin: PqPin) -> bool {
-    let Some(h) = state
+    let mut changed = false;
+    for h in state
         .known_hosts
         .iter_mut()
-        .find(|h| trust::same_pin(&h.fp_hex, name) == Some(true))
-    else {
-        return false;
-    };
-    if h.pq() == Some(pin) {
-        return false;
+        .filter(|h| trust::same_pin(&h.fp_hex, name) == Some(true))
+    {
+        changed |= h.pq() != Some(pin);
+        h.set_pq(Some(pin));
     }
-    h.set_pq(Some(pin));
-    true
+    changed
 }
 
 /// Once per document, bring it to Desktop mouse mode, this client's default: a stored Capture

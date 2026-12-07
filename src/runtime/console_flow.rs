@@ -633,6 +633,7 @@ fn launch_target(state: &store::Persisted, want: Launch) -> Result<(ConnectTarge
         port,
         fingerprint,
         pq: known.and_then(|h| h.pq()),
+        saved: shared::record_named(state, &shared::hex(fingerprint)).is_some(),
         launch,
         profile,
     };
@@ -910,12 +911,15 @@ mod tests {
         };
         let (target, key) = launch_target(&state, want("11".repeat(32))).expect("a paired host");
         assert_eq!(
-            (target.fingerprint, target.pq),
-            ([0x11; 32], Some(PqPin::Confirmed([0x22; 32])))
+            (target.fingerprint, target.pq, target.saved),
+            ([0x11; 32], Some(PqPin::Confirmed([0x22; 32])), true)
         );
         assert_eq!(key, Some("11".repeat(32)));
         let (target, key) = launch_target(&state, want("33".repeat(32))).expect("the shell's pin");
-        assert_eq!((target.fingerprint, target.pq, key), ([0x33; 32], None, None));
+        assert_eq!(
+            (target.fingerprint, target.pq, target.saved, key),
+            ([0x33; 32], None, false, None)
+        );
     }
 
     #[test]

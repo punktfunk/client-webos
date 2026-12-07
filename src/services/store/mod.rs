@@ -105,9 +105,10 @@ pub fn keep_pq_pin(name: [u8; 32], pin: PqPin) {
 }
 
 /// The identity and pin a management call to the host named `name` goes out with, `held` being
-/// the ML-DSA-87 pin its record holds ([`pf_client_core::trust::mgmt_certs_of`]).
+/// the ML-DSA-87 pin its record holds ([`pf_client_core::trust::mgmt_certs_of`]). The ML-DSA-87
+/// identity counts once this process holds it; this never makes it, so the menu thread can call it.
 pub fn mgmt_certs(identity: &(String, String), name: [u8; 32], held: Option<PqPin>) -> (&(String, String), [u8; 32]) {
-    let pq = held.and_then(|_| pq_identity());
+    let pq = held.and_then(|_| identity::pq_identity_loaded());
     pf_client_core::trust::mgmt_certs_of(identity, pq, name, held)
 }
 

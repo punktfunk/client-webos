@@ -19,12 +19,19 @@ pub fn load_or_create_identity() -> Result<(String, String)> {
 /// holds it as this TV's pin once it answered the offer. Read once a process: a failure is
 /// asked again next time.
 pub fn load_or_create_pq_identity() -> Result<&'static (String, String)> {
-    static PQ: OnceLock<(String, String)> = OnceLock::new();
     if let Some(pq) = PQ.get() {
         return Ok(pq);
     }
     let pq = identity_in(&super::app_dir(), MLDSA87)?;
     Ok(PQ.get_or_init(|| pq))
+}
+
+static PQ: OnceLock<(String, String)> = OnceLock::new();
+
+/// The ML-DSA-87 identity if this process already holds it. Never reads or makes the files, so a
+/// menu-thread caller doesn't stall after a failed load.
+pub fn pq_identity_loaded() -> Option<&'static (String, String)> {
+    PQ.get()
 }
 
 /// [`load_or_create_pq_identity`], with a failure logged and read as no identity.
@@ -77,8 +84,9 @@ fn read_pem(path: &Path) -> Result<Option<String>> {
 }
 
 /// Whether the pair parses the way every consumer (the mTLS agent, the QUIC endpoint) reads it,
-/// and the key is the certificate's: a pair made of two runs' files can't connect. Nothing here
-/// can tell a valid pair this host never pinned from one it did.
+/// and the key is the certificate's: a pair made of two runs' files can't connect. A key whose
+/// match can't be told counts as usable: replacing a pinned pair costs a pairing on every host.
+/// Nothing here can tell a valid pair this host never pinned from one it did.
 fn usable(cert: &str, key: &str) -> bool {
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -88,10 +96,7 @@ fn usable(cert: &str, key: &str) -> bool {
     ) else {
         return false;
     };
-    let Ok(signer) = punktfunk_core::tls::peer_provider().key_provider.load_private_key(key) else {
-        return false;
-    };
-    rustls::sign::CertifiedKey::new(vec![cert], signer).keys_match().is_ok()
+    rustls::sign::CertifiedKey::from_der(vec![cert], key, &punktfunk_core::tls::peer_provider()).is_ok()
 }
 
 #[cfg(test)]

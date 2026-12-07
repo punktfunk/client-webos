@@ -1084,6 +1084,8 @@ impl Service {
 
     /// Write a Screen row's pick on a worker, then read the host's rows back for the card. Only
     /// a refusal says anything, worded as a failed host action; the pick shows once the rows land.
+    /// The call goes out on the identity [`Self::mgmt_certs`] picks; the pick names this TV's row
+    /// by its P-256 certificate.
     fn set_screen(&mut self, addr: String, mgmt: u16, fp_hex: &str, pick: Pick, label: String) {
         // The shell offers the section on paired hosts only, so a missing pin is a stale row.
         let Some((identity, pin)) = self.mgmt_certs(fp_hex) else {

@@ -141,11 +141,12 @@ fn spawn_connect(
     target: ConnectTarget,
     settings: store::Settings,
 ) -> Result<PendingConnect> {
-    let (host, port, fp, pq, launch, profile) = (
+    let (host, port, fp, pq, saved, launch, profile) = (
         target.host,
         target.port,
         target.fingerprint,
         target.pq,
+        target.saved,
         target.launch,
         target.profile,
     );
@@ -168,6 +169,7 @@ fn spawn_connect(
                     identity,
                     pin: Some(fp),
                     pq,
+                    offer_pq: saved,
                     launch,
                     profile,
                     // The Connecting card and the reconnect toast both cancel it. Waiting on an
