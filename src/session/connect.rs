@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use punktfunk_core::client::NativeClient;
+use punktfunk_core::client::{NativeClient, PqPin};
 use punktfunk_core::config::{CompositorPref, Mode};
 use punktfunk_core::quic;
 
@@ -27,6 +27,8 @@ pub struct ConnectAttempt(std::sync::Mutex<AttemptState>);
 struct AttemptState {
     cancelled: bool,
     media_started: bool,
+    /// What the dial changed of the host's ML-DSA-87 pin, kept whether or not media came up.
+    pq_pin: Option<PqPin>,
 }
 
 impl ConnectAttempt {
@@ -36,6 +38,11 @@ impl ConnectAttempt {
         // Network-only attempts cannot enter media after cancellation. Once media starts,
         // retain exclusion until cleanup; a timer cannot safely revoke NDL ownership.
         state.media_started.then(crate::platform::webos::ndl::suspend_loads)
+    }
+
+    /// What this attempt's dial changed of the host's ML-DSA-87 pin, once it has dialled.
+    pub fn pq_pin(&self) -> Option<PqPin> {
+        self.0.lock().expect("connect attempt poisoned").pq_pin
     }
 
     fn enter_media(&self) -> Result<()> {
@@ -168,6 +175,9 @@ pub struct ConnectParams {
     pub identity: (String, String),
     /// Trusted host fingerprint from a prior pairing; `None` = trust-on-first-use.
     pub pin: Option<[u8; 32]>,
+    /// The host's ML-DSA-87 pin its record holds. A pinned dial offers this TV's ML-DSA-87
+    /// identity, or dials on it once the host holds it.
+    pub pq: Option<PqPin>,
     /// Game/app handle for the host to launch once the session is up.
     pub launch: Option<String>,
     /// Handshake budget.
@@ -273,7 +283,9 @@ impl Negotiated {
 }
 
 /// Runs the handshake. Everything wire-facing has already been clamped by [`Negotiated::clamp`].
+/// A confirmed ML-DSA-87 pin with no identity to dial it on fails as `PairAgain`.
 fn dial(params: &ConnectParams, negotiated: &Negotiated) -> Result<NativeClient> {
+    let pq = pf_client_core::trust::pq_trust_of(crate::services::store::pq_identity(), params.pq).context("connect")?;
     NativeClient::connect(punktfunk_core::client::ConnectParams {
         compositor: params.compositor,
         // Session-default pad kind; this client drives one pad (index 0), so it equals a
@@ -305,6 +317,7 @@ fn dial(params: &ConnectParams, negotiated: &Negotiated) -> Result<NativeClient>
         launch: params.launch.clone(),
         pin: params.pin,
         identity: Some(params.identity.clone()),
+        pq,
         profile: params.profile.clone(),
         screen_wish: params.screen_wish.clone(),
         // LG's video path reads every stream as studio range, and NDL has no range to set.
@@ -341,9 +354,10 @@ fn log_handshake(client: &NativeClient, negotiated: &Negotiated) {
 
 /// Connects to a punktfunk host and starts the video pump thread.
 ///
-/// Blocks until the handshake completes or `params.timeout` elapses. NDL manages its own
-/// punch-through area natively (see [`crate::platform::webos::ndl`]'s module docs), so no
-/// display geometry is needed here.
+/// Blocks until the handshake completes or `params.timeout` elapses. What the dial changed of the
+/// host's ML-DSA-87 pin lands on `attempt` before media comes up ([`ConnectAttempt::pq_pin`]).
+/// NDL manages its own punch-through area natively (see [`crate::platform::webos::ndl`]'s module
+/// docs), so no display geometry is needed here.
 pub fn connect(params: &ConnectParams, attempt: &ConnectAttempt) -> Result<Connected> {
     // Fails before touching the network: a full handshake would only end in `NdlVideo::load()`
     // rejecting the same gate, or hanging in it, while the host holds a session for us. The role
@@ -352,6 +366,9 @@ pub fn connect(params: &ConnectParams, attempt: &ConnectAttempt) -> Result<Conne
     crate::platform::webos::ndl::ensure_not_poisoned()?;
     let negotiated = Negotiated::clamp(params);
     let client = Arc::new(dial(params, &negotiated)?);
+    if let Some(pin) = client.pq_pin {
+        attempt.0.lock().expect("connect attempt poisoned").pq_pin = Some(pin);
+    }
     log_handshake(&client, &negotiated);
 
     let stop = Arc::new(AtomicBool::new(false));

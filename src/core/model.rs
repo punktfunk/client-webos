@@ -10,9 +10,11 @@ use crate::core::caps::VideoCaps;
 pub struct ConnectTarget {
     pub host: String,
     pub port: u16,
-    /// The pinned host fingerprint. Always present: the pin *is* the pair state, and
-    /// every launch path bails on an unpaired host before building one of these.
+    /// The pinned host fingerprint, the host's name. Always present: the pin *is* the pair
+    /// state, and every launch path bails on an unpaired host before building one of these.
     pub fingerprint: [u8; 32],
+    /// The host's ML-DSA-87 pin as its record holds it, updated by each dial that reports one.
+    pub pq: Option<punktfunk_core::client::PqPin>,
     /// Library entry id to launch, or `None` for desktop.
     pub launch: Option<String>,
     /// The host profile to play as; `None` lets the host choose.
@@ -129,8 +131,9 @@ pub fn resolve_known(hosts: &[KnownHost], fp_hex: &str, addr: &str, port: u16) -
 }
 
 /// Upserts the record [`resolve_known`] names for `new`, or appends it. A merge keeps the record
-/// and moves only what a pairing learns: the address, the pin, and a management port, MACs or
-/// OS chain `new` carries. A name lands only on a record still named after its address. The id,
+/// and moves only what a pairing learns: the address, both pins, and a management port, MACs or
+/// OS chain `new` carries. A paired `new` replaces the ML-DSA-87 pin, `None` included: a pairing
+/// starts it over. A name lands only on a record still named after its address. The id,
 /// bindings, pins, host profile and power behaviour stay: only their own screens change them.
 ///
 /// Returns the inserted record when it was genuinely new, `None` for a merge.
@@ -148,6 +151,7 @@ pub fn upsert_known_host(hosts: &mut Vec<KnownHost>, new: KnownHost) -> Option<&
     if new.is_paired() {
         h.fp_hex.clone_from(&new.fp_hex);
         h.paired = true;
+        h.set_pq(new.pq());
     }
     if new.mgmt_port.is_some() {
         h.mgmt_port = new.mgmt_port;
@@ -709,5 +713,45 @@ mod tests {
         assert_eq!(hosts[0].game_profile("doom"), Some("p1"));
         assert_eq!(resolve_known(&hosts, &"22".repeat(32), "10.0.0.2", 47_989), Some(1));
         assert_eq!(resolve_known(&hosts, &"33".repeat(32), "10.0.0.2", 47_989), None);
+    }
+
+    /// A pairing writes the ML-DSA-87 pin it got, and one that got none clears the old one: the
+    /// host started the pin over. Re-adding the host unpaired leaves the pin alone.
+    #[test]
+    fn a_pairing_replaces_the_ml_dsa_87_pin() {
+        use punktfunk_core::client::PqPin;
+        let paired = |pq: Option<PqPin>| {
+            let mut h = KnownHost {
+                shared: pf_client_core::trust::KnownHost {
+                    addr: "10.0.0.2".into(),
+                    port: 47_989,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            h.set_fingerprint([0x11; 32]);
+            h.set_pq(pq);
+            h
+        };
+        let mut hosts = vec![paired(Some(PqPin::Confirmed([0x22; 32])))];
+        assert!(upsert_known_host(&mut hosts, paired(Some(PqPin::Pending([0x33; 32])))).is_none());
+        assert_eq!(
+            hosts[0].pq(),
+            Some(PqPin::Pending([0x33; 32])),
+            "a re-pair writes its pin"
+        );
+
+        let mut unpaired = paired(None);
+        unpaired.unpair();
+        upsert_known_host(&mut hosts, unpaired);
+        assert_eq!(
+            hosts[0].pq(),
+            Some(PqPin::Pending([0x33; 32])),
+            "an unpaired merge keeps it"
+        );
+
+        upsert_known_host(&mut hosts, paired(None));
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].pq(), None, "a pairing with none clears it");
     }
 }

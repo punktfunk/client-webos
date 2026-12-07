@@ -18,6 +18,7 @@
 use pf_client_core::trust;
 
 use pf_client_core::presets;
+use punktfunk_core::client::PqPin;
 
 use crate::core::model::{Persisted, DESKTOP_PIN_ID};
 use crate::core::settings::TvSettings;
@@ -307,6 +308,43 @@ pub fn remember_host(state: &mut Persisted, record: crate::core::model::KnownHos
     crate::core::model::upsert_known_host(&mut state.known_hosts, record);
 }
 
+/// Drops a host's pins, P-256 and ML-DSA-87, and keeps the record: the next connect asks for a
+/// PIN again, and the row's key changes with its fingerprint. Reports whether a record matched.
+pub fn unpair_host(state: &mut Persisted, key: &str) -> bool {
+    let Some(i) = find_known(&state.known_hosts, key) else {
+        tracing::warn!(%key, "unpair for an unknown host");
+        return false;
+    };
+    state.known_hosts[i].unpair();
+    true
+}
+
+/// The record named `name`, the host's P-256 fingerprint as hex, by the shared identity rule
+/// ([`trust::same_pin`]).
+pub fn record_named<'a>(state: &'a Persisted, name: &str) -> Option<&'a crate::core::model::KnownHost> {
+    state
+        .known_hosts
+        .iter()
+        .find(|h| trust::same_pin(&h.fp_hex, name) == Some(true))
+}
+
+/// Holds `pin` as the ML-DSA-87 pin of the record named `name`. Reports whether it changed:
+/// a host no record names keeps nothing.
+pub fn keep_pq_pin(state: &mut Persisted, name: &str, pin: PqPin) -> bool {
+    let Some(h) = state
+        .known_hosts
+        .iter_mut()
+        .find(|h| trust::same_pin(&h.fp_hex, name) == Some(true))
+    else {
+        return false;
+    };
+    if h.pq() == Some(pin) {
+        return false;
+    }
+    h.set_pq(Some(pin));
+    true
+}
+
 /// Once per document, bring it to Desktop mouse mode, this client's default: a stored Capture
 /// turns Desktop, and each profile still exactly as older builds seeded it for a new host's
 /// Desktop card goes, with its bindings. A seed is named `Desktop` or `Desktop N`, overrides the
@@ -374,6 +412,53 @@ mod launch_tests {
         state.known_hosts.push(host);
         state.profiles.push(profile);
         state
+    }
+
+    fn paired(fp: u8) -> crate::core::model::KnownHost {
+        let mut h = host_record();
+        h.set_fingerprint([fp; 32]);
+        h
+    }
+
+    /// A dial's pin lands on the record its name matches, in either hex case, and never on the
+    /// other OS of a dual-boot box at the same address. A name no record holds keeps nothing.
+    #[test]
+    fn a_kept_pin_lands_on_the_record_its_name_matches() {
+        let mut state = Persisted {
+            known_hosts: vec![paired(0x11), paired(0xab)],
+            ..Default::default()
+        };
+        let pin = PqPin::Pending([0x33; 32]);
+        assert!(keep_pq_pin(&mut state, &"AB".repeat(32), pin));
+        assert_eq!(state.known_hosts[1].pq(), Some(pin));
+        assert_eq!(state.known_hosts[0].pq(), None, "the other OS keeps none");
+        assert!(!keep_pq_pin(&mut state, &"ab".repeat(32), pin), "unchanged");
+
+        let confirmed = PqPin::Confirmed([0x33; 32]);
+        assert!(keep_pq_pin(&mut state, &"ab".repeat(32), confirmed));
+        let held = |name: &str| record_named(&state, name).and_then(|h| h.pq());
+        assert_eq!(held(&"ab".repeat(32)), Some(confirmed));
+        assert!(!keep_pq_pin(&mut state, &"44".repeat(32), pin));
+        assert!(record_named(&state, &"44".repeat(32)).is_none());
+    }
+
+    /// Unpairing drops both pins and keeps the record.
+    #[test]
+    fn unpair_clears_both_pins() {
+        let mut state = Persisted {
+            known_hosts: vec![paired(0x11)],
+            ..Default::default()
+        };
+        assert!(keep_pq_pin(&mut state, &"11".repeat(32), PqPin::Confirmed([0x33; 32])));
+        assert!(unpair_host(&mut state, &"11".repeat(32)));
+        let h = &state.known_hosts[0];
+        assert!(!h.is_paired() && !h.paired);
+        assert_eq!((h.pq(), h.pq_pin.as_str(), h.pq_confirmed), (None, "", false));
+        assert_eq!(h.addr, "10.0.0.2", "the record stays");
+        assert!(
+            !unpair_host(&mut state, &"11".repeat(32)),
+            "its key changed with the pin"
+        );
     }
 
     /// The gamepad shell's two profile writes: a pin toggles once per press and a card key
