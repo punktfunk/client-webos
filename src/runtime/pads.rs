@@ -34,7 +34,9 @@ pub(super) struct Slot {
     /// The controller's `Uniq` (its MAC, for a `PlayStation` pad): what its touchpad and motion
     /// nodes carry, so their rich input reaches this slot.
     pub(super) uniq: Option<String>,
-    /// This pad's `DualSense` lanes while a session runs.
+    /// The last motor level this pad was given: whether it moved a motor, and when.
+    pub(super) level: Option<(bool, std::time::Instant)>,
+    /// This pad's own output lanes while a session runs.
     pub(super) extras: super::pad_session::Extras,
 }
 
@@ -71,6 +73,13 @@ impl Slot {
     /// Whether this is a real `DualSense` the host builds as one — the pads with extras to route.
     pub(super) fn is_dualsense(&self, setting: GamepadType) -> bool {
         self.host_kind(setting).is_dualsense() && self.physical.is_some_and(GamepadType::is_dualsense)
+    }
+
+    /// Whether this is a real Switch Pro Controller the host builds as one, the pad its Switch
+    /// rumble reports are for.
+    pub(super) fn is_switch_pro(&self, setting: GamepadType) -> bool {
+        let ids = self.pad.vendor_id().zip(self.pad.product_id());
+        self.host_kind(setting) == GamepadType::SwitchPro && ids.is_some_and(|(v, p)| gamepad::SWITCH_PRO.is(v, p))
     }
 }
 
@@ -135,6 +144,7 @@ impl Pads {
                 path,
                 serial,
                 uniq,
+                level: None,
                 extras: Default::default(),
             },
         );

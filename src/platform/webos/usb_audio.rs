@@ -242,7 +242,7 @@ pub fn spawn(
     std::thread::Builder::new()
         .name("pad-usb-audio".into())
         .spawn(move || {
-            let node = super::hidraw::Hidraw::open_wired(&node);
+            let node = super::hidraw::Hidraw::open_wired(&node, super::gamepad::DUALSENSE);
             let sink = match PadSink::open(card) {
                 Ok(sink) => {
                     tracing::info!("pad audio: wired lanes on the pad's own card (hw:{},0)", sink.card);
