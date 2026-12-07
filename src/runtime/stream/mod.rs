@@ -53,7 +53,7 @@ struct App {
 }
 
 impl App {
-    /// SDL, the window, and the client identity.
+    /// SDL, the window, and the client identities.
     fn bring_up() -> Result<Self> {
         // Stops webOS's launcher intercepting Back/Guide as its own shortcut (see `gamepad.rs`'s
         // BTN_GUIDE mapping). Must be set before window creation — these hints only latch there.
@@ -125,6 +125,8 @@ impl App {
         crate::platform::webos::input::mute_unused_events();
 
         let identity = store::load_or_create_identity().context("load_or_create_identity")?;
+        // Made here, before any worker asks for it. Without it this TV stays on P-256.
+        store::pq_identity();
         let fonts = pf_console_ui::theme::build_fonts().context("overlay fonts")?;
         Ok(Self {
             console_gl: None,
@@ -143,8 +145,9 @@ impl App {
     }
 
     /// One launch: the dial the menu joined (its first frame already waited out), the stream,
-    /// and each reconnect of a lost link (`RECONNECT_ATTEMPTS`). Leaves the reason on
-    /// [`Self::menu_notice`] when it ends badly.
+    /// and each reconnect of a lost link (`RECONNECT_ATTEMPTS`). A reconnect's ML-DSA-87 pin is
+    /// saved and dialled on by the next one. Leaves the reason on [`Self::menu_notice`] when it
+    /// ends badly.
     fn launch(
         &mut self,
         first_dial: Result<session::Connected>,
@@ -152,6 +155,7 @@ impl App {
         settings: &store::Settings,
         gamepad_auto: bool,
     ) -> Result<StreamOutcome> {
+        let mut target = target.clone();
         let mut first_dial = Some(first_dial);
         let mut connect_thread: Option<PendingConnect> = None;
         let mut reconnects: u8 = 0;
@@ -173,7 +177,12 @@ impl App {
                     }
                     // Joined BEFORE the window is cleared transparent, so the reconnect toast stays
                     // up across the handshake and NDL load instead of a black punch-through hole.
-                    let connected = handle.join().expect("connect thread panicked");
+                    let (joined, pq_pin) = handle.join();
+                    if let Some(pin) = pq_pin {
+                        store::keep_pq_pin(target.fingerprint, pin);
+                        target.pq = Some(pin);
+                    }
+                    let connected = joined.expect("connect thread panicked");
                     if connected.is_ok() {
                         // No menu is up to keep drawing: the toast holds until the first frame.
                         live::wait_first_frame();
@@ -186,7 +195,7 @@ impl App {
                 Err(e) if reconnects > 0 && reconnects < RECONNECT_ATTEMPTS => {
                     tracing::warn!("reconnect failed: {e:#}");
                     reconnects += 1;
-                    connect_thread = Some(self.redial(reconnects, target, settings)?);
+                    connect_thread = Some(self.redial(reconnects, &target, settings)?);
                     continue;
                 }
                 Err(e) => {
@@ -214,7 +223,7 @@ impl App {
             }
             reconnects += 1;
             self.menu_notice = None;
-            connect_thread = Some(self.redial(reconnects, target, settings)?);
+            connect_thread = Some(self.redial(reconnects, &target, settings)?);
         }
     }
 

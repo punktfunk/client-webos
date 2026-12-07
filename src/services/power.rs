@@ -8,7 +8,7 @@
 use serde::Deserialize;
 
 use crate::services::library::{agent_within, base_url, classify, get_json, LibraryError};
-use crate::services::store::ExitAction;
+use crate::services::store::{self, ExitAction};
 
 /// One entry of `GET /api/v1/actions`, trimmed to the two flags this client acts on. Every
 /// other field (title, group, danger) is the host describing a row we don't render.
@@ -126,13 +126,16 @@ pub fn invoke(
 ///
 /// Carried rather than looked up at exit time because the two paths that quit the process are
 /// on opposite sides of the menu: one still holds the `Service`, and the other (a Quit out of the
-/// stream) never returns to the menu at all.
+/// stream) never returns to the menu at all. The certificates are the exception: a reconnect may
+/// keep a pin after this is made, so [`Self::run`] reads them from the document.
 #[derive(Clone)]
 pub struct ExitPlan {
     pub addr: String,
     pub mgmt_port: u16,
+    /// This TV's P-256 identity.
     pub identity: (String, String),
-    pub pin: Option<[u8; 32]>,
+    /// The host's name, its P-256 fingerprint.
+    pub name: [u8; 32],
     /// What to do. Never [`ExitAction::None`] — a plan only exists for a host set to actually
     /// do something, which is what [`ExitAction::action_id`] returning `None` rules out.
     pub action: ExitAction,
@@ -150,13 +153,17 @@ impl std::fmt::Debug for ExitPlan {
 }
 
 impl ExitPlan {
-    /// Sends the action within `budget`. `Ok(())` means accepted (202), not that it ran.
+    /// Sends the action within `budget`, on the certificates the host's record names now.
+    /// `Ok(())` means accepted (202), not that it ran.
     fn send_within(&self, budget: std::time::Duration) -> Result<(), LibraryError> {
         let Some(action_id) = self.action.action_id() else {
             return Ok(());
         };
         tracing::info!("power action: {action_id} on {}", self.addr);
-        invoke(&self.addr, self.mgmt_port, &self.identity, self.pin, action_id, budget)
+        let state = store::load();
+        let held = store::shared::record_named(&state, &store::shared::hex(self.name)).and_then(|h| h.pq());
+        let (identity, pin) = store::mgmt_certs(&self.identity, self.name, held);
+        invoke(&self.addr, self.mgmt_port, identity, Some(pin), action_id, budget)
     }
 
     /// Fires the action on the way out, blocking for at most one management-API request.
