@@ -371,7 +371,7 @@ dependencies = [
 [[package]]
 name = "cros-codecs"
 version = "0.0.5"
-source = "git+https://git.unom.io/unom/punktfunk?rev=a27b4da7376c4393466bdedfe8b744c46c2834db#a27b4da7376c4393466bdedfe8b744c46c2834db"
+source = "git+https://git.unom.io/unom/punktfunk?rev=afa2e6c93b903dac8bb45d2d38574f418d8c2568#afa2e6c93b903dac8bb45d2d38574f418d8c2568"
 dependencies = [
  "log",
  "memchr",
@@ -569,7 +569,7 @@ dependencies = [
 [[package]]
 name = "fec-rs"
 version = "0.1.0"
-source = "git+https://git.unom.io/unom/punktfunk?rev=a27b4da7376c4393466bdedfe8b744c46c2834db#a27b4da7376c4393466bdedfe8b744c46c2834db"
+source = "git+https://git.unom.io/unom/punktfunk?rev=afa2e6c93b903dac8bb45d2d38574f418d8c2568#afa2e6c93b903dac8bb45d2d38574f418d8c2568"
 
 [[package]]
 name = "fiat-crypto"
@@ -1106,7 +1106,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 [[package]]
 name = "pf-client-core"
 version = "0.48.0"
-source = "git+https://git.unom.io/unom/punktfunk?rev=a27b4da7376c4393466bdedfe8b744c46c2834db#a27b4da7376c4393466bdedfe8b744c46c2834db"
+source = "git+https://git.unom.io/unom/punktfunk?rev=afa2e6c93b903dac8bb45d2d38574f418d8c2568#afa2e6c93b903dac8bb45d2d38574f418d8c2568"
 dependencies = [
  "anyhow",
  "cfg_aliases",
@@ -1122,7 +1122,7 @@ dependencies = [
 [[package]]
 name = "pf-console-ui"
 version = "0.48.0"
-source = "git+https://git.unom.io/unom/punktfunk?rev=a27b4da7376c4393466bdedfe8b744c46c2834db#a27b4da7376c4393466bdedfe8b744c46c2834db"
+source = "git+https://git.unom.io/unom/punktfunk?rev=afa2e6c93b903dac8bb45d2d38574f418d8c2568#afa2e6c93b903dac8bb45d2d38574f418d8c2568"
 dependencies = [
  "anyhow",
  "pf-client-core",
@@ -1138,7 +1138,7 @@ dependencies = [
 [[package]]
 name = "pf-l10n"
 version = "0.48.0"
-source = "git+https://git.unom.io/unom/punktfunk?rev=a27b4da7376c4393466bdedfe8b744c46c2834db#a27b4da7376c4393466bdedfe8b744c46c2834db"
+source = "git+https://git.unom.io/unom/punktfunk?rev=afa2e6c93b903dac8bb45d2d38574f418d8c2568#afa2e6c93b903dac8bb45d2d38574f418d8c2568"
 
 [[package]]
 name = "pin-project-lite"
@@ -1220,7 +1220,7 @@ dependencies = [
 [[package]]
 name = "punktfunk-core"
 version = "0.48.0"
-source = "git+https://git.unom.io/unom/punktfunk?rev=a27b4da7376c4393466bdedfe8b744c46c2834db#a27b4da7376c4393466bdedfe8b744c46c2834db"
+source = "git+https://git.unom.io/unom/punktfunk?rev=afa2e6c93b903dac8bb45d2d38574f418d8c2568#afa2e6c93b903dac8bb45d2d38574f418d8c2568"
 dependencies = [
  "aes-gcm",
  "aws-lc-rs",
@@ -1512,9 +1512,9 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.44"
+version = "0.23.48"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6725596c3f2c3a0aef021139e145d4eafe314a6623e4680ca83852b2c67ab2ba"
+checksum = "86c8de8f13bac4bb046743409c751e2343621c0293a805c143ede57c5c95c3f8"
 dependencies = [
  "aws-lc-rs",
  "log",

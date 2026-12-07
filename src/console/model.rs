@@ -356,7 +356,8 @@ impl Service {
                 req,
             } => self.start_pair(addr, port, req, move |addr, port, id| {
                 // Gated on somebody walking to their PC, so the long host budget.
-                NativeClient::pair(addr, port, (&id.0, &id.1), &pin, &device_name, budget::HOST_WAIT)
+                NativeClient::pair(addr, port, (&id.0, &id.1), None, &pin, &device_name, budget::HOST_WAIT)
+                    .map(|paired| paired.host)
                     .map_err(|e| crate::core::errors::pair_message(&e))
             }),
             // The host parks this TV until its operator approves it, held to the advertised
@@ -378,11 +379,13 @@ impl Service {
                             addr,
                             port,
                             (&id.0, &id.1),
+                            None,
                             pin,
                             &device_name,
                             budget::HOST_WAIT,
                             Some(cancel),
                         )
+                        .map(|paired| paired.host)
                     })
                     .map_err(|e| crate::core::errors::access_message(&e))
                 });
