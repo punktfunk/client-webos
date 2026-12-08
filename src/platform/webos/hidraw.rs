@@ -1,4 +1,4 @@
-//! The wired `DualSense`'s HID output path: `/dev/hidraw*`.
+//! A wired pad's HID output path, `/dev/hidraw*`: a `DualSense`'s effects, a Switch Pro's rumble.
 //!
 //! **Why this exists next to the Luna route.** Everything in [`super::dualsense`] reaches the pad
 //! through `com.webos.service.bluetooth2`, which a USB pad is not on — it has no Bluetooth link to
@@ -17,11 +17,11 @@ use std::ffi::CString;
 
 use anyhow::{bail, Result};
 
-use super::gamepad::{DUALSENSE_EDGE_PID, DUALSENSE_PID, SONY_VID};
+use super::gamepad::Pad;
 use super::ioctl;
 
-/// `BUS_USB` as hidraw reports it. A Bluetooth pad also has a hidraw node, but its reports carry
-/// the `0x31` framing and CRC of the Luna route, so this transport deliberately claims USB only.
+/// `BUS_USB` as hidraw reports it. A Bluetooth pad's output takes the Luna route (a `DualSense`'s
+/// with its `0x31` framing and CRC), so this transport claims USB only.
 const BUS_USB: u32 = 0x03;
 
 /// How many `/dev/hidraw*` nodes to ask about. The jail has published exactly one so far; a
@@ -47,7 +47,7 @@ struct DevInfo {
     product: i16,
 }
 
-/// An open `/dev/hidraw*` for a wired `DualSense`.
+/// An open `/dev/hidraw*` for a wired pad.
 pub struct Hidraw {
     fd: libc::c_int,
     /// Kept for the log line that says which node was claimed; nodes are not stable across replug.
@@ -65,18 +65,18 @@ impl Hidraw {
         })
     }
 
-    /// The wired `DualSense` at `path`, or `None` when that node is anything else.
+    /// The wired `pad` at `path`, or `None` when that node is anything else.
     ///
     /// Opened read-write: a node that only opens read-only is no use here, and taking it anyway
     /// would report success for a transport that cannot carry a single effect.
-    pub fn open_wired(path: &str) -> Option<Self> {
-        Self::open(path, libc::O_RDWR).filter(Self::is_wired_dualsense)
+    pub fn open_wired(path: &str, pad: Pad) -> Option<Self> {
+        Self::open(path, libc::O_RDWR).filter(|node| node.is_wired(pad))
     }
 
-    /// Every wired `DualSense` node the jail exposes, with its `Uniq` where the kernel reports one.
-    pub fn wired() -> Vec<(Self, Option<String>)> {
+    /// Every wired `pad` node the jail exposes, with its `Uniq` where the kernel reports one.
+    pub fn wired(pad: Pad) -> Vec<(Self, Option<String>)> {
         (0..MAX_NODES)
-            .filter_map(|n| Self::open_wired(&format!("/dev/hidraw{n}")))
+            .filter_map(|n| Self::open_wired(&format!("/dev/hidraw{n}"), pad))
             .map(|node| {
                 let uniq = node.uniq();
                 (node, uniq)
@@ -121,15 +121,12 @@ impl Hidraw {
         std::str::from_utf8(&buf[..end]).ok().map(str::to_string)
     }
 
-    /// Whether this node is a `DualSense` on USB, per the driver's own answer.
-    fn is_wired_dualsense(&self) -> bool {
+    /// Whether this node is `pad` on USB, per the driver's own answer.
+    fn is_wired(&self, pad: Pad) -> bool {
         let mut info = DevInfo::default();
         // SAFETY: `info` is a live local of exactly the size the ioctl writes.
         let rc = unsafe { libc::ioctl(self.fd, HIDIOCGRAWINFO, &raw mut info) };
-        rc >= 0
-            && info.bustype == BUS_USB
-            && info.vendor as u16 == SONY_VID
-            && [DUALSENSE_PID, DUALSENSE_EDGE_PID].contains(&(info.product as u16))
+        rc >= 0 && info.bustype == BUS_USB && pad.is(info.vendor as u16, info.product as u16)
     }
 
     /// Writes one output report. `report[0]` is the report id.
