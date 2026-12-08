@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 
 use pf_client_core::trust::PresentPriority;
 use punktfunk_core::quic;
-use punktfunk_core::reanchor::DecoderClass;
 
 use crate::core::media::{AudioPlane, VideoSink, VideoSinkCaps};
 use crate::session::timeline::{ms, CadenceTrace, Pacing, PacingHealth};
@@ -84,8 +83,6 @@ pub struct SinkConfig {
     pub report_decode_latency: bool,
     /// The stream is HEVC, whose anchors may need a POC bridge.
     pub hevc: bool,
-    /// What this load's decoder does with a frame whose reference it lacks.
-    pub decoder: DecoderClass,
 }
 
 /// Sampling cadence for the backlog diagnostic: one FFI call each.
@@ -153,7 +150,7 @@ impl VideoStage {
         };
         let pacing = Pacing::new(1_000_000_000 / u64::from(stream_hz), priority, caps.holds_pts);
         let timing = FeedTiming::new(cfg.report_decode_latency);
-        let recovery = Recovery::new(Arc::clone(&stats), cfg.decoder);
+        let recovery = Recovery::new(Arc::clone(&stats));
         tracing::info!(?priority, stream_hz, "video presentation");
         Self {
             parts: AuParts::default(),
@@ -570,7 +567,6 @@ mod tests {
                 present_priority,
                 report_decode_latency: false,
                 hevc: false,
-                decoder: DecoderClass::Lenient,
             },
         );
         Harness { stage, clock, fed }
@@ -675,35 +671,10 @@ mod tests {
         assert!(!s.holding());
     }
 
-    /// A refresh wave ends the hold at its start, and NDL takes every frame of it: the wave
-    /// overwrites the damage only on a decoder that decoded the whole sweep.
+    /// NDL stays withheld through a refresh wave and asks for the keyframe instead.
     #[test]
-    fn a_refresh_wave_ends_the_hold_at_its_start() {
+    fn a_wave_is_withheld_and_asks_for_a_keyframe() {
         let mut s = stage(None);
-        assert!(matches!(s.submit(&frame(1, None, false, true)), SinkResult::Held));
-        assert!(matches!(s.submit(&frame(2, None, false, false)), SinkResult::Held));
-        let start = WireFrame {
-            flags: USER_FLAG_RECOVERY_POINT,
-            ..frame(3, None, false, false)
-        };
-        assert!(matches!(s.submit(&start), SinkResult::Presented { .. }));
-        assert!(!s.holding());
-        for index in 4..20 {
-            assert!(
-                matches!(
-                    s.submit(&frame(index, None, false, false)),
-                    SinkResult::Presented { .. }
-                ),
-                "frame {index} of the wave was withheld"
-            );
-        }
-    }
-
-    /// A decoder no wave heals stays withheld through one and asks for the keyframe instead.
-    #[test]
-    fn a_strict_decoder_asks_for_a_keyframe_at_a_wave() {
-        let mut s = stage(None);
-        s.recovery = Recovery::new(Arc::new(StreamStats::default()), DecoderClass::Strict);
         assert!(matches!(s.submit(&frame(1, None, false, true)), SinkResult::Held));
         let start = WireFrame {
             flags: USER_FLAG_RECOVERY_POINT,

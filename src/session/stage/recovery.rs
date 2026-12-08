@@ -34,7 +34,6 @@ pub(super) struct Recovery {
     /// Core's receiver rule. NDL shows every picture it decodes, so a withheld AU is the only
     /// freeze there is: the punch-through plane keeps the last picture fed.
     rule: AuAdmission,
-    class: DecoderClass,
     /// The AU whose later pieces are withheld with its head.
     skipping: Option<u32>,
     /// NDL refused an AU: the ones behind it may name it, so the next head counts as a gap.
@@ -49,13 +48,12 @@ pub(super) struct Recovery {
 }
 
 impl Recovery {
-    pub(super) fn new(stats: Arc<StreamStats>, class: DecoderClass) -> Self {
+    pub(super) fn new(stats: Arc<StreamStats>) -> Self {
         // The stats outlive a decoder reload; a hold the old stage never lifted is not this one's.
         stats.holding.store(false, Ordering::Relaxed);
         Self {
             stats,
             rule: AuAdmission::default(),
-            class,
             skipping: None,
             decoder_lost: false,
             hold_started: None,
@@ -84,8 +82,8 @@ impl Recovery {
     }
 
     /// Run before every feed. A loss withholds each AU until one the decoder can restart on: an
-    /// IDR, the host's anchor, or the start of a refresh wave on a decoder a wave heals. The wave
-    /// then overwrites the damage frame by frame, in view. No flush on the way in: NDL's queue
+    /// IDR or the host's anchor. A refresh wave is withheld too and asks for a keyframe: NDL
+    /// would show its sweep, half the picture still damaged. No flush on the way in: NDL's queue
     /// holds good frames, and a flush costs the audio plane (docs/NOTES.md § "NDL's audio plane").
     pub(super) fn gate(&mut self, flags: &FrameFlags) -> HoldGate {
         if !flags.head {
@@ -96,7 +94,7 @@ impl Recovery {
             };
         }
         let gap = flags.gap.max(u32::from(std::mem::take(&mut self.decoder_lost)));
-        let step = self.rule.note(flags.index, gap, flags.wire, self.class, None);
+        let step = self.rule.note(flags.index, gap, flags.wire, DecoderClass::Strict, None);
         self.skipping = step.withhold.then_some(flags.index);
         if step.withhold {
             if !self.holding() {
@@ -116,8 +114,7 @@ impl Recovery {
                 match step.ended.map(|e| e.by) {
                     Some(Resume::Idr) => "an IDR",
                     Some(Resume::Anchor) => "the anchor",
-                    Some(Resume::WaveStart) => "a refresh wave",
-                    Some(Resume::Concealed) | None => "a decodable frame",
+                    Some(Resume::WaveStart | Resume::Concealed) | None => "a decodable frame",
                 },
                 held.as_secs_f32() * 1000.0,
                 step.ended.map_or(0, |e| e.withheld),
