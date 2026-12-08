@@ -498,16 +498,12 @@ mod tests {
         ));
     }
 
+    /// Checks the rule on a literal: a message's wording belongs to the catalog.
     #[test]
     fn a_phrase_reads_as_the_tail_of_a_sentence() {
-        assert_eq!(
-            LibraryError::Unreachable(String::new()).phrase(),
-            "the host isn't answering"
-        );
-        assert_eq!(
-            LibraryError::PinMismatch.phrase(),
-            "host certificate changed — pair again with a PIN"
-        );
+        assert_eq!(phrase("The host isn't answering."), "the host isn't answering");
+        let said = LibraryError::PinMismatch.phrase();
+        assert!(!said.ends_with('.') && said.starts_with(char::is_lowercase), "{said}");
     }
 
     /// The host's answer reaches the card whole, `may_choose` and `role` included; `null` is
