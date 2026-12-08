@@ -278,11 +278,15 @@ fn spawn_video_thread(
     present_priority: pf_client_core::trust::PresentPriority,
     route: AudioRoutePref,
 ) -> Result<std::thread::JoinHandle<()>> {
+    let codec = client.video_format().codec;
+    // NDL shows every picture it decodes, so a refresh wave's sweep would be on glass. The host
+    // answers a loss it cannot anchor with a keyframe instead. Said for each load.
+    client.set_wave_heals(false);
     let cfg = SinkConfig {
         stream_hz: client.mode().refresh_hz,
         report_decode_latency: client.wants_decode_latency(),
         present_priority,
-        hevc: client.video_format().codec == punktfunk_core::quic::CODEC_HEVC,
+        hevc: codec == punktfunk_core::quic::CODEC_HEVC,
     };
     let audio_rides_plane = route.on_ndl_plane();
     let (client, reformat, stop, stats) = (client.clone(), reformat.clone(), stop.clone(), stats.clone());

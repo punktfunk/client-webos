@@ -7,9 +7,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use punktfunk_core::client::{AudioPacket, NativeClient};
-use punktfunk_core::packet::{FLAG_SOF, USER_FLAG_RECOVERY_ANCHOR};
-use punktfunk_core::reanchor::DROP_CREDIT_WINDOW;
+use punktfunk_core::client::{AudioPacket, Decoded, NativeClient};
+use punktfunk_core::reanchor::{AnchorEvidence, LocalRecovery};
 use punktfunk_core::PunktfunkError;
 
 use crate::services::join::{join_with_timeout, SHUTDOWN_JOIN_TIMEOUT};
@@ -58,8 +57,8 @@ impl Tick {
     }
 }
 
-/// Drives the video thread: transport → [`VideoStage`], plus the counters and the loss/HDR
-/// side-channels that ride the same loop.
+/// Drives the video thread: transport → [`VideoStage`], plus the counters, the reports core's
+/// loss recovery runs on, and the HDR side-channel that rides the same loop.
 struct VideoPump {
     client: Arc<NativeClient>,
     stage: VideoStage,
@@ -78,13 +77,8 @@ struct VideoPump {
     reformat: Arc<Mutex<Option<punktfunk_core::session::Frame>>>,
     /// The rate the stage paces for — compared against `client.mode()` on every frame.
     stream_hz: u32,
-    /// Newest AU index taken; see [`is_late`].
-    newest: Option<u32>,
-    /// Core's cumulative drop count as of the last frame, to edge-detect new drops.
-    last_dropped_seen: u64,
-    /// Frame-index gaps pre-cover the reassembler's delayed drop accounting.
-    drop_credit: u64,
-    drop_credit_expiry: Option<Instant>,
+    /// The AU core refused last: its later pieces are dropped with its head.
+    refused: Option<u32>,
     heartbeat: Tick,
     video_log: Tick,
     /// Session totals as of the last heartbeat, so the line can report this window's change.
@@ -102,7 +96,7 @@ impl VideoPump {
         audio_rides_plane: bool,
         reformat: Arc<Mutex<Option<punktfunk_core::session::Frame>>>,
     ) -> Self {
-        let last_dropped_seen = client.frames_dropped();
+        let last_dropped = client.frames_dropped();
         // `StreamStats` derives `Default`, and 0 is a legitimate slack reading — so the sentinel
         // has to be written before the first heartbeat, or the overlay shows a fabricated
         // `slack +0.0 ms` for the two seconds it takes one to arrive.
@@ -118,15 +112,12 @@ impl VideoPump {
             is_hdr,
             audio_rides_plane,
             reformat,
-            newest: None,
-            last_dropped_seen,
-            drop_credit: 0,
-            drop_credit_expiry: None,
+            refused: None,
             heartbeat: Tick::new(HEARTBEAT),
             video_log: Tick::new(VIDEO_LOG_INTERVAL),
-            // The same reading as `last_dropped_seen`: the first window covers the pump's own
-            // run, not every drop the host made while NDL was still loading.
-            last_dropped: last_dropped_seen,
+            // Read at the start: the first window covers the pump's own run, not every drop
+            // the host made while NDL was still loading.
+            last_dropped,
             last_holds: 0,
             last_held: Duration::ZERO,
         }
@@ -167,6 +158,9 @@ impl VideoPump {
             // so the bounded plane never fills.
             while self.client.next_host_timing(Duration::ZERO).is_ok() {}
         }
+        // This decoder reports no more: a freeze left up would ask for a keyframe every half
+        // second through the reload.
+        self.client.recovery_reset();
     }
 
     /// Pictures the decoder took this session: the heartbeat log's figure.
@@ -175,12 +169,26 @@ impl VideoPump {
     }
 
     fn on_frame(&mut self, frame: &punktfunk_core::session::Frame) {
-        // Dropped before `note_loss`, so a drop count it would have read rolls to the next frame.
-        if let Some(newest) = self.newest.filter(|&n| is_late(frame.frame_index, n)) {
-            tracing::info!("late frame {} dropped: frame {newest} came first", frame.frame_index);
+        // Core hears of each AU once, on its head: slice-progressive pieces repeat the index.
+        // It asks the host to repair a gap, and refuses an AU that arrives behind a newer one:
+        // NDL would apply its reference set after the newer picture's and evict that picture.
+        let arrival = frame
+            .part
+            .is_none_or(|part| part.first)
+            .then(|| self.client.recovery_on_au(frame.frame_index, frame.complete, 0));
+        if let Some(arrival) = arrival {
+            self.refused = (!arrival.admit).then_some(frame.frame_index);
+            if !arrival.admit {
+                tracing::info!("late frame {} dropped: a newer one came first", frame.frame_index);
+            }
+        }
+        if self.refused == Some(frame.frame_index) {
             return;
         }
-        self.newest = Some(frame.frame_index);
+        let gap = arrival.map_or(0, |arrival| arrival.gap);
+        if gap > 0 {
+            tracing::warn!("loss: {gap} frame(s) ahead of frame {}", frame.frame_index);
+        }
         // Core points `mode()` at a delivered switch before that switch's first frame reaches us.
         let hz = self.client.mode().refresh_hz;
         if hz != self.stream_hz {
@@ -194,8 +202,8 @@ impl VideoPump {
             pts_ns: frame.pts_ns,
             index: frame.frame_index,
             part: frame.part,
-            reanchor: frame.flags & (u32::from(FLAG_SOF) | USER_FLAG_RECOVERY_ANCHOR) != 0,
-            loss: self.note_loss(frame),
+            flags: frame.flags,
+            gap,
         };
         match self.stage.submit(&wire) {
             SinkResult::Presented { decode_us } => {
@@ -205,6 +213,15 @@ impl VideoPump {
                 // Once per picture: a slice-progressive piece is not a frame.
                 if frame.part.is_none_or(|part| part.last) {
                     self.hud.note_decoded(frame.pts_ns, realtime_ns());
+                    // NDL has already shown it, so core's freeze hides nothing here: it keeps
+                    // damaged frames unacknowledged and times the asks until this lifts it.
+                    self.client.recovery_on_decoded(Decoded {
+                        flags: frame.flags,
+                        keyframe: false,
+                        evidence: AnchorEvidence::Unavailable,
+                        local: LocalRecovery::NONE,
+                        decode_order: None,
+                    });
                 }
             }
             SinkResult::Held => {}
@@ -382,49 +399,6 @@ impl VideoPump {
         }
     }
 
-    /// Whether loss reaches this frame — a sequence gap, or a frame the transport gave up on.
-    fn note_loss(&mut self, frame: &punktfunk_core::session::Frame) -> bool {
-        // From core v0.28 this returns the gap WIDTH (0 = contiguous) where it used to return a
-        // bare "was there a gap" bool; `> 0` is the same predicate. Keep the width for the log
-        // line — how many frames the hole swallowed is the number worth having when reading a
-        // freeze report, not merely that one existed.
-        // Slice-progressive pieces repeat their AU index. Observe it once, on the first piece.
-        let au_first = frame.part.is_none_or(|part| part.first);
-        let gap_width = if au_first {
-            self.client.note_frame_index(frame.frame_index)
-        } else {
-            0
-        };
-        let dropped_now = self.client.frames_dropped();
-        let dropped_delta = dropped_now.saturating_sub(self.last_dropped_seen);
-        self.last_dropped_seen = dropped_now;
-        // The clock is read only when a credit window is live or a gap just opened — both are loss
-        // events. On the ordinary path this is the branch, not a `clock_gettime` per frame.
-        if self.drop_credit_expiry.is_some() || gap_width > 0 {
-            let now = Instant::now();
-            if self.drop_credit_expiry.is_some_and(|expiry| now >= expiry) {
-                self.drop_credit = 0;
-                self.drop_credit_expiry = None;
-            }
-            if gap_width > 0 {
-                self.drop_credit = self.drop_credit.saturating_add(u64::from(gap_width));
-                self.drop_credit_expiry = Some(now + DROP_CREDIT_WINDOW);
-            }
-        }
-        let credited = dropped_delta.min(self.drop_credit);
-        self.drop_credit -= credited;
-        if self.drop_credit == 0 {
-            self.drop_credit_expiry = None;
-        }
-        let dropped = dropped_delta > credited;
-        let lost = gap_width > 0 || dropped;
-        if lost && !self.stage.holding() {
-            // Logged with the sink's freeze report; gaps and drops point at different faults.
-            tracing::warn!("loss: gap={gap_width} dropped={dropped} (frame {})", frame.frame_index);
-        }
-        lost
-    }
-
     /// Hands the decoder any per-content HDR mastering metadata the host has sent.
     fn forward_hdr_meta(&mut self) {
         if !self.is_hdr {
@@ -572,26 +546,4 @@ struct WindowFigures {
     held: Duration,
     min_slack_us: Option<i32>,
     cadence: CadenceTrace,
-}
-
-/// AU `index` arrived after `newest`, a later one: a resend that missed its hold, or a reordered
-/// burst. NDL would apply its reference set after the newer picture's and evict that picture, so
-/// the frames predicting from it decode from a missing reference. Core's own recovery driver
-/// refuses the same AUs. Wrap-aware; a later piece of the newest AU repeats its index.
-fn is_late(index: u32, newest: u32) -> bool {
-    index != newest && newest.wrapping_sub(index) < u32::MAX / 2
-}
-
-#[cfg(test)]
-mod tests {
-    use super::is_late;
-
-    #[test]
-    fn only_an_index_behind_the_newest_is_late() {
-        assert!(is_late(6, 7));
-        assert!(is_late(u32::MAX, 1), "behind across the wrap");
-        assert!(!is_late(7, 7), "a later piece of the same AU");
-        assert!(!is_late(9, 7), "a gap ahead is loss, not lateness");
-        assert!(!is_late(1, u32::MAX), "ahead across the wrap");
-    }
 }
