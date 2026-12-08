@@ -3,8 +3,12 @@
  * against unconditionally: getauxval (glibc 2.16), gettid (glibc 2.30), and sendmmsg
  * (glibc 2.14). Each is reimplemented here as a thin wrapper — getauxval via
  * /proc/self/auxv (no raw syscall for it), gettid/sendmmsg via direct syscall(2),
- * which itself predates all of these by a wide margin. See build.rs for when this
- * gets compiled in. */
+ * which itself predates all of these by a wide margin. webOS 4's fontconfig likewise
+ * predates FcPatternGetWithBinding (fontconfig 2.13), which Skia's font manager
+ * calls: the wrapper below forwards to the firmware's own where it has one. See
+ * build.rs for when this gets compiled in. */
+#define _GNU_SOURCE
+#include <dlfcn.h>
 #include <stdio.h>
 #include <unistd.h>
 #include <sys/syscall.h>
@@ -46,4 +50,31 @@ int gettid(void) {
  * it) needs to match, and it does. */
 int sendmmsg(int sockfd, void *msgvec, unsigned int vlen, int flags) {
     return (int) syscall(SYS_sendmmsg, sockfd, msgvec, vlen, flags);
+}
+
+/* fontconfig's types, opaque: this shim only passes the FcValue pointer on. Both
+ * enums are int-sized on ARM EABI. FcResultNoMatch and FcValueBindingStrong are 1. */
+typedef struct FcPattern FcPattern;
+typedef int FcResult;
+typedef int FcValueBinding;
+typedef FcResult (*FcGetWithBinding)(const FcPattern *, const char *, int, void *, FcValueBinding *);
+typedef FcResult (*FcGet)(const FcPattern *, const char *, int, void *);
+
+/* Without the firmware's own, every value reads as strong, so Skia's remove_weak
+ * leaves the pattern as it is. Both functions are looked up at run time: pfprobe
+ * links this shim and not fontconfig. */
+FcResult FcPatternGetWithBinding(const FcPattern *p, const char *object, int id, void *v,
+                                 FcValueBinding *b) {
+    FcGetWithBinding real = (FcGetWithBinding) dlsym(RTLD_NEXT, "FcPatternGetWithBinding");
+    if (real) {
+        return real(p, object, id, v, b);
+    }
+    FcGet get = (FcGet) dlsym(RTLD_NEXT, "FcPatternGet");
+    if (!get) {
+        return 1;
+    }
+    if (b) {
+        *b = 1;
+    }
+    return get(p, object, id, v);
 }

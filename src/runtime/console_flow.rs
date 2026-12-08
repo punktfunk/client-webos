@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use pf_client_core::console::{OverlayAction, PointerButton, PointerInput, SessionPhase};
 use pf_client_core::menu_nav::{MenuEvent, MenuNav, MenuSample, PadInfo};
 use pf_console_ui::{
-    Console, ConsoleEntry, ConsoleHandles, ConsoleOptions, InputSource, Key, PadTestState, Platform, Viewport,
+    Console, ConsoleEntry, ConsoleHandles, ConsoleOptions, Device, InputSource, Key, PadTestState, Platform, Viewport,
 };
 
 use super::*;
@@ -50,35 +50,34 @@ pub(super) fn run(
     let console_gl = bring_up(gl, window, true).context("console: GL host")?;
 
     let opts = ConsoleOptions {
-        device_name: "webOS TV".into(),
-        device_code: pf_client_core::trust::device_code(identity),
-        version: Some(format!(
-            "{} \u{b7} core {}",
-            crate::core::VERSION,
-            env!("PF_CORE_VERSION")
-        )),
-        system_keyboard: false,
-        tv: true,
-        spatial: false,
-        // The shell is the only UI: no "Controller-optimized UI" row to turn it off.
-        fallback_ui: false,
-        // NDL has no PyroWave; AV1 only where the Hello offers it (`VideoCaps::codec_prefs`).
-        pyrowave_ok: false,
-        av1_ok: crate::core::caps::video_caps()
-            .codec_prefs()
-            .contains(&crate::core::model::CodecPref::Av1),
-        // The HDR row turns on without asking first.
-        hdr_no_headroom: false,
+        device: Device {
+            platform: Platform::WebOS,
+            name: "webOS TV".into(),
+            code: pf_client_core::trust::device_code(identity),
+            version: format!("{} \u{b7} core {}", crate::core::VERSION, env!("PF_CORE_VERSION")),
+            system_keyboard: false,
+            tv: true,
+            spatial: false,
+            // The shell is the only UI: no "Controller-optimized UI" row to turn it off.
+            fallback_ui: false,
+            // NDL has no PyroWave; AV1 only where the Hello offers it (`VideoCaps::codec_prefs`).
+            pyrowave_ok: false,
+            av1_ok: crate::core::caps::video_caps()
+                .codec_prefs()
+                .contains(&crate::core::model::CodecPref::Av1),
+            // The HDR row turns on without asking first.
+            hdr_no_headroom: false,
+            screen: None,
+            // `Service` answers no `SetHidden` or `FetchHidden`: no title offers Hide for me.
+            hides: false,
+            ..Device::default()
+        },
         store: Some(store.clone()),
-        platform: Platform::WebOS,
         gpu_cache_bytes: crate::console::GPU_CACHE_BYTES,
-        screen: None,
         // The host's profile picker: `Service` answers its list, wake and pick.
         profiles: true,
         // `Service` has no password prompt: a locked profile is dialled as it stands.
         prompts_unlock: false,
-        // `Service` answers no `SetHidden` or `FetchHidden`: no title offers Hide for me.
-        hides: false,
         // The same list `run` set the language from, for the kit's own `set_languages`.
         languages: crate::platform::webos::device::ui_languages().to_vec(),
     };
@@ -98,7 +97,7 @@ pub(super) fn run(
         if let Ok(surface) = console_gl.surface(w, h) {
             console.warm_up(surface.canvas(), &Viewport::plain(w, h), |canvas| {
                 if let Some(mut gpu) = canvas.direct_context() {
-                    gpu.flush_submit_and_sync_cpu();
+                    let _ = gpu.flush_submit_and_sync_cpu();
                 }
             });
         }
@@ -334,8 +333,6 @@ pub(super) fn run(
                     title,
                     preset,
                     profile,
-                    // Request access is `ConsoleCmd::RequestAccess`: the shell never sets this.
-                    request_access: _,
                 } => {
                     let want = Launch {
                         addr,
@@ -356,23 +353,26 @@ pub(super) fn run(
                         // phase takes it down.
                         Err(e) => {
                             tracing::warn!("console: launch refused: {e:#}");
-                            console.session_phase(SessionPhase::Failed(&e.to_string()));
+                            console.session_phase(SessionPhase::Ended(
+                                pf_client_core::connect::ConnectOutcome::ConnectFailed(e.to_string()),
+                            ));
                         }
                     }
                 }
                 // Nothing to swap to: this client reveals its stream by LEAVING the console
                 // loop, so the hold ends when the launch commits rather than on this ask. The
-                // console offers the two shortcut actions on Android only.
+                // console offers the shortcut and launcher-file actions on Android only.
                 OverlayAction::ShowStream
                 | OverlayAction::PinShortcut { .. }
-                | OverlayAction::SaveLauncherFile { .. } => {}
+                | OverlayAction::SaveLauncherFile { .. }
+                | OverlayAction::SaveLauncherFiles { .. } => {}
                 OverlayAction::CancelConnect => {
                     // Dropping a pending connect, or abandoning a landed one, tears the session
                     // down off this thread. `|` so every slot is cleared.
                     let revealing = reveal.take().map(Reveal::abandon).is_some();
                     if connect.take().is_some() | revealing {
                         tracing::info!("console: connect cancelled");
-                        console.session_phase(SessionPhase::Ended(None));
+                        console.session_phase(SessionPhase::Ended(pf_client_core::connect::ConnectOutcome::Cancelled));
                     }
                 }
                 OverlayAction::Quit => {
@@ -391,9 +391,15 @@ pub(super) fn run(
 
         // The handshake landed: a failure goes straight to the streaming loop, which brings the
         // reason back here; a success waits out its first frame with the shell still drawing.
+        // The dial's ML-DSA-87 pin is kept first, before any management call can need it.
         if connect.as_ref().is_some_and(|(h, ..)| h.is_finished()) {
-            let (handle, target, settings, gamepad_auto) = connect.take().expect("just checked");
-            match handle.join().expect("connect thread panicked") {
+            let (handle, mut target, settings, gamepad_auto) = connect.take().expect("just checked");
+            let (joined, pq_pin) = handle.join();
+            if let Some(pin) = pq_pin {
+                store.edit(|s| shared::keep_pq_pin(s, &shared::hex(target.fingerprint), pin));
+                target.pq = Some(pin);
+            }
+            match joined.expect("connect thread panicked") {
                 Ok(connected) => {
                     reveal = Some(Reveal {
                         connected,
@@ -581,34 +587,21 @@ fn start_launch(
     game_controller: &sdl3::GamepadSubsystem,
     want: Launch,
 ) -> Result<Started> {
-    let Launch {
-        addr,
-        port,
-        fp_hex,
-        launch,
-        preset,
-        profile,
-    } = want;
     let state = store.snapshot();
-    let known =
-        crate::core::model::resolve_known(&state.known_hosts, &fp_hex, &addr, port).map(|i| &state.known_hosts[i]);
-    let fingerprint = known
-        .and_then(crate::core::model::KnownHost::fingerprint)
-        .or_else(|| shared::parse_fp(&fp_hex))
-        .context("that host isn't paired with this TV yet")?;
-    let mut settings = shared::launch_settings(&state, &fp_hex, &addr, port, launch.as_deref(), preset.as_deref());
+    let mut settings = shared::launch_settings(
+        &state,
+        &want.fp_hex,
+        &want.addr,
+        want.port,
+        want.launch.as_deref(),
+        want.preset.as_deref(),
+    );
     let gamepad_auto = settings.gamepad_type() == store::GamepadType::Auto;
     settings = resolve_gamepad_type(settings, game_controller);
-    let target = ConnectTarget {
-        host: addr,
-        port,
-        fingerprint,
-        launch,
-        profile,
-    };
+    let (target, key) = launch_target(&state, want)?;
     let handle = spawn_connect(identity.clone(), target.clone(), settings.clone())?;
     // The menu reopens on this host's shelf, and its exit action is the one a quit runs.
-    if let Some(key) = known.map(shared::known_host_key) {
+    if let Some(key) = key {
         store.edit(|s| {
             let changed = s.last_host_key.as_ref() != Some(&key);
             s.last_host_key = Some(key);
@@ -618,9 +611,39 @@ fn start_launch(
     Ok((handle, target, settings, gamepad_auto))
 }
 
+/// The dial for a launch, and the row key of the record it resolved: that record's name and
+/// ML-DSA-87 pin, else the pin the shell handed back. Fails for a host this TV has no pin for.
+fn launch_target(state: &store::Persisted, want: Launch) -> Result<(ConnectTarget, Option<String>)> {
+    let Launch {
+        addr,
+        port,
+        fp_hex,
+        launch,
+        profile,
+        ..
+    } = want;
+    let known =
+        crate::core::model::resolve_known(&state.known_hosts, &fp_hex, &addr, port).map(|i| &state.known_hosts[i]);
+    let fingerprint = known
+        .and_then(crate::core::model::KnownHost::fingerprint)
+        .or_else(|| shared::parse_fp(&fp_hex))
+        .context("that host isn't paired with this TV yet")?;
+    let target = ConnectTarget {
+        host: addr,
+        port,
+        fingerprint,
+        pq: known.and_then(|h| h.pq()),
+        saved: shared::record_named(state, &shared::hex(fingerprint)).is_some(),
+        launch,
+        profile,
+    };
+    Ok((target, known.map(shared::known_host_key)))
+}
+
 /// What to do on the way out to the host the last stream was launched on: that host only, and
 /// only if it answered its last reachability check — a host already down costs the whole budget
-/// on a connection that cannot complete.
+/// on a connection that cannot complete. The plan names the host; its certificates are read when
+/// it fires.
 fn exit_plan(service: &Service, identity: &(String, String)) -> Option<crate::services::power::ExitPlan> {
     let state = service.store.snapshot();
     let known = &state.known_hosts[shared::find_known(&state.known_hosts, state.last_host_key.as_deref()?)?];
@@ -635,7 +658,7 @@ fn exit_plan(service: &Service, identity: &(String, String)) -> Option<crate::se
         identity: identity.clone(),
         // Required, not merely pinned-if-known: a power action is the last request to send to
         // an unverified peer, and an unpaired host would refuse it anyway.
-        pin: Some(known.fingerprint()?),
+        name: known.fingerprint()?,
         action: known.exit_action,
     })
 }
@@ -858,6 +881,46 @@ fn editing_key(k: sdl3::keyboard::Keycode) -> Option<Key> {
 mod tests {
     use super::*;
     use punktfunk_core::input::gamepad as wire;
+
+    /// A launch dials on the ML-DSA-87 pin its record holds; a host known only by the shell's
+    /// pin has none.
+    #[test]
+    fn a_launch_target_carries_the_records_pin() {
+        use punktfunk_core::client::PqPin;
+        let mut host = crate::core::model::KnownHost {
+            shared: pf_client_core::trust::KnownHost {
+                addr: "10.0.0.2".into(),
+                port: 47_989,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        host.set_fingerprint([0x11; 32]);
+        host.set_pq(Some(PqPin::Confirmed([0x22; 32])));
+        let state = store::Persisted {
+            known_hosts: vec![host],
+            ..Default::default()
+        };
+        let want = |fp_hex: String| Launch {
+            addr: "10.0.0.2".into(),
+            port: 47_989,
+            fp_hex,
+            launch: None,
+            preset: None,
+            profile: None,
+        };
+        let (target, key) = launch_target(&state, want("11".repeat(32))).expect("a paired host");
+        assert_eq!(
+            (target.fingerprint, target.pq, target.saved),
+            ([0x11; 32], Some(PqPin::Confirmed([0x22; 32])), true)
+        );
+        assert_eq!(key, Some("11".repeat(32)));
+        let (target, key) = launch_target(&state, want("33".repeat(32))).expect("the shell's pin");
+        assert_eq!(
+            (target.fingerprint, target.pq, target.saved, key),
+            ([0x33; 32], None, false, None)
+        );
+    }
 
     #[test]
     fn a_reading_takes_the_input_tests_names() {

@@ -19,9 +19,9 @@ use std::time::{Duration, Instant};
 use pf_client_core::display_targets::{Pick, Targets};
 use pf_console_ui::{
     ConsoleCmd, ConsoleHandles, HostAction, HostRow, LibraryGame, LibraryPhase, PairPhase, PairStatus, ProfilesAnswer,
-    RequestKey, SpeedPhase, Stale, WakeStatus,
+    RequestKey, SeatWake, SpeedPhase, Stale, WakeStatus,
 };
-use punktfunk_core::client::NativeClient;
+use punktfunk_core::client::{NativeClient, PairedHost, PqPin};
 
 use crate::core::model::{GameEntry, KnownHost};
 use crate::services::discovery::{DiscoveredHost, Discovery};
@@ -29,7 +29,7 @@ use crate::services::library::{self, GamesLoaded, LibraryError, ScreensAnswer, D
 use crate::services::logs::{upload_to_host, HostTarget};
 use crate::services::power::{self, PowerRights};
 use crate::services::store::console::ConsoleStore;
-use crate::services::store::{shared, ExitAction};
+use crate::services::store::{self, shared, ExitAction};
 use crate::services::{budget, profiles, wol};
 
 /// How often every row is re-probed for its presence pip. Ten seconds is the desktop's
@@ -58,7 +58,7 @@ struct PairOutcome {
     req: RequestKey,
     addr: String,
     port: u16,
-    result: Result<[u8; 32], String>,
+    result: Result<PairedHost, String>,
 }
 
 /// A catalog profile as the shell's chip.
@@ -82,6 +82,8 @@ struct SweepTarget {
     port: u16,
     mgmt: u16,
     fingerprint: Option<[u8; 32]>,
+    /// The ML-DSA-87 pin its record holds, which picks the certificates for its rights and screens.
+    pq: Option<PqPin>,
     /// Ask this paired host for its screens too, if it answers.
     screens: bool,
 }
@@ -112,6 +114,9 @@ pub(crate) struct Service {
     screens_asked: HashMap<String, Instant>,
     screens_tx: Sender<ScreensAnswer>,
     screens_rx: Receiver<ScreensAnswer>,
+    /// A speed test's ML-DSA-87 pin, under the host's name, for the menu thread to keep.
+    pq_tx: Sender<(String, PqPin)>,
+    pq_rx: Receiver<(String, PqPin)>,
     sweep: Option<Receiver<Swept>>,
     last_sweep: Option<Instant>,
     /// When [`Self::tick`] last did its work — see [`SERVICE_EVERY`].
@@ -124,6 +129,8 @@ pub(crate) struct Service {
     art: Option<ArtReceiver>,
     /// Every ceremony still running: a second one must not orphan the first one's answer.
     pair: Vec<Receiver<PairOutcome>>,
+    /// The last `RequestAccess` and the flag that withdraws it, for its `CancelPair`.
+    pair_cancel: Option<(RequestKey, Arc<AtomicBool>)>,
     /// Set for the wake worker to see; taking it is how a cancel or a second wake stops it.
     wake_cancel: Option<Arc<AtomicBool>>,
     /// The console's input test is on: the menu pads feed it instead of the menu.
@@ -137,6 +144,7 @@ impl Service {
         // bring-up, not only when a host is forgotten here.
         store.with(|s| crate::services::art::reconcile_host_caches(&s.known_hosts));
         let (screens_tx, screens_rx) = std::sync::mpsc::channel();
+        let (pq_tx, pq_rx) = std::sync::mpsc::channel();
         Self {
             handles,
             store,
@@ -149,6 +157,8 @@ impl Service {
             screens_asked: HashMap::new(),
             screens_tx,
             screens_rx,
+            pq_tx,
+            pq_rx,
             sweep: None,
             last_sweep: None,
             last_tick: None,
@@ -157,6 +167,7 @@ impl Service {
             games: None,
             art: None,
             pair: Vec::new(),
+            pair_cancel: None,
             wake_cancel: None,
             pad_test: false,
         }
@@ -179,7 +190,8 @@ impl Service {
         self.publish_rows();
     }
 
-    /// The background's answers, on the service cadence: adverts, sweeps, games, art, pairing.
+    /// The background's answers, on the service cadence: adverts, sweeps, games, art, pairing,
+    /// speed-test pins.
     fn service(&mut self) {
         for host in self.discovery.as_mut().map(Discovery::poll).unwrap_or_default() {
             self.rows_dirty = true;
@@ -199,6 +211,7 @@ impl Service {
         self.drain_games();
         self.drain_art();
         self.drain_pair();
+        self.drain_pq_pins();
         if self.last_sweep.is_none_or(|t| t.elapsed() >= SWEEP_EVERY) {
             self.start_sweep();
         }
@@ -215,12 +228,34 @@ impl Service {
         }
     }
 
-    /// Stop everything this service started. The wake worker is the only one that would
-    /// outlive the menu — the rest end when their receiver drops with `self`.
+    /// Stop everything this service started, keeping any speed-test pin already reported. The
+    /// wake worker is the only one that would outlive the menu — the rest end when their
+    /// receiver drops with `self`.
     pub(crate) fn stop(&mut self) {
+        self.drain_pq_pins();
         if let Some(cancel) = self.wake_cancel.take() {
             cancel.store(true, Ordering::SeqCst);
         }
+    }
+
+    /// Keep the ML-DSA-87 pins speed tests reported, each on the record its name matches.
+    fn drain_pq_pins(&self) {
+        while let Ok((name, pin)) = self.pq_rx.try_recv() {
+            self.store.edit(|s| shared::keep_pq_pin(s, &name, pin));
+        }
+    }
+
+    /// The identity and pin a management call to the host named `fp_hex` goes out with: the
+    /// ML-DSA-87 pair once its record holds an ML-DSA-87 pin, else the P-256 pair and the name
+    /// ([`store::mgmt_certs`]). `None` for a row with no pin: unpinned, this TV's certificate
+    /// goes to anyone.
+    fn mgmt_certs(&self, fp_hex: &str) -> Option<((String, String), [u8; 32])> {
+        let name = shared::parse_fp(fp_hex)?;
+        let held = self
+            .store
+            .with(|s| shared::record_named(s, fp_hex).and_then(|h| h.pq()));
+        let (identity, pin) = store::mgmt_certs(&self.identity, name, held);
+        Some((identity.clone(), pin))
     }
 
     // ---- the models the shell reads ---------------------------------------------------
@@ -306,6 +341,8 @@ impl Service {
                 .or(h.mgmt_port)
                 .unwrap_or(DEFAULT_MGMT_PORT),
             can_wake: !online && !h.mac.is_empty(),
+            // OK on a sleeping host wakes it only while Auto-wake is on.
+            auto_wake_off: !self.store.with(|s| s.settings.auto_wake),
             // This client has no per-host clipboard flag; see `ConsoleCmd::SetClipboard`.
             clipboard_sync: false,
             // The shell offers no keep-address row on webOS; see `ConsoleCmd::SetKeepAddress`.
@@ -351,12 +388,20 @@ impl Service {
                 req,
             } => self.start_pair(addr, port, req, move |addr, port, id| {
                 // Gated on somebody walking to their PC, so the long host budget.
-                NativeClient::pair(addr, port, (&id.0, &id.1), &pin, &device_name, budget::HOST_WAIT)
-                    .map_err(|e| crate::core::errors::pair_message(&e))
+                NativeClient::pair(
+                    addr,
+                    port,
+                    (&id.0, &id.1),
+                    pq_offer(),
+                    &pin,
+                    &device_name,
+                    budget::HOST_WAIT,
+                )
+                .map_err(|e| crate::core::errors::pair_message(&e))
             }),
             // The host parks this TV until its operator approves it, held to the advertised
             // fingerprint. The shell offers a request only for a host that has one; a host
-            // without one pairs by PIN. Never streams.
+            // without one pairs by PIN. Never streams. A `CancelPair` under `req` withdraws it.
             ConsoleCmd::RequestAccess {
                 addr,
                 port,
@@ -365,20 +410,30 @@ impl Service {
                 req,
             } => {
                 let pin = shared::parse_fp(&fp_hex).ok_or(punktfunk_core::PunktfunkError::InvalidArg("fingerprint"));
+                let cancel = Arc::new(AtomicBool::new(false));
+                self.pair_cancel = Some((req.clone(), cancel.clone()));
                 self.start_pair(addr, port, req, move |addr, port, id| {
                     pin.and_then(|pin| {
                         NativeClient::request_access(
                             addr,
                             port,
                             (&id.0, &id.1),
+                            pq_offer(),
                             pin,
                             &device_name,
                             budget::HOST_WAIT,
-                            None,
+                            Some(cancel),
                         )
                     })
                     .map_err(|e| crate::core::errors::access_message(&e))
                 });
+            }
+            // The Pair screen closed as it sent this, so the failure the withdrawal ends in
+            // lands on no screen.
+            ConsoleCmd::CancelPair { req } => {
+                if let Some((_, cancel)) = self.pair_cancel.take_if(|(r, _)| *r == req) {
+                    cancel.store(true, Ordering::SeqCst);
+                }
             }
             ConsoleCmd::SendLogs {
                 addr,
@@ -458,7 +513,7 @@ impl Service {
                 fp_hex,
                 url,
             } => self.fetch_avatar(addr, mgmt, &fp_hex, url),
-            ConsoleCmd::WakeProfile { addr, mgmt, fp_hex, id } => self.wake_profile(addr, mgmt, &fp_hex, id),
+            ConsoleCmd::WakeProfile { addr, mgmt, fp_hex, id } => self.wake_profile(addr, mgmt, fp_hex, id),
             ConsoleCmd::SetProfile { key, profile } => self.set_profile(&key, profile),
             ConsoleCmd::SetScreen {
                 addr,
@@ -479,7 +534,7 @@ impl Service {
             // - `Install`: no title here carries `install` (see `to_model`), likewise.
             // - `SetKeepAddress`: the shell offers keep-address on no webOS card.
             // - `LaunchLocal`: no row here is `local`.
-            // - `SetHidden`, `FetchHidden`: `ConsoleOptions::hides` is off.
+            // - `SetHidden`, `FetchHidden`: `Device::hides` is off.
             ConsoleCmd::RefreshRunning { .. }
             | ConsoleCmd::SetClipboard { .. }
             | ConsoleCmd::PromptAnswer { .. }
@@ -536,12 +591,11 @@ impl Service {
     /// asks again every 2 s while a seat comes up.
     fn fetch_profiles(&self, addr: String, mgmt: u16, fp_hex: String) {
         let console = self.handles.console.clone();
-        // The shell asks paired hosts only. Unpinned, this TV's certificate goes to anyone.
-        let Some(pin) = shared::parse_fp(&fp_hex) else {
+        // The shell asks paired hosts only.
+        let Some((identity, pin)) = self.mgmt_certs(&fp_hex) else {
             console.set_profiles(&fp_hex, ProfilesAnswer::Failed(LibraryError::NotPaired.phrase()));
             return;
         };
-        let identity = self.identity.clone();
         std::thread::Builder::new()
             .name("punktfunk-webos-console-profiles".into())
             .spawn(move || {
@@ -561,13 +615,12 @@ impl Service {
     /// A profile's picture for the faces the shell draws: this TV's copy, then the host's. With
     /// neither, the initials stay.
     fn fetch_avatar(&self, addr: String, mgmt: u16, fp_hex: &str, url: String) {
-        // The shell asks paired hosts only. Unpinned, this TV's certificate goes to anyone.
-        let Some(pin) = shared::parse_fp(fp_hex) else {
+        // The shell asks paired hosts only.
+        let Some((identity, pin)) = self.mgmt_certs(fp_hex) else {
             return;
         };
         let dir = crate::services::art::picture_dir(fp_hex);
         let console = self.handles.console.clone();
-        let identity = self.identity.clone();
         std::thread::Builder::new()
             .name("punktfunk-webos-console-avatar".into())
             .spawn(move || {
@@ -580,35 +633,33 @@ impl Service {
             .ok();
     }
 
-    /// Start a profile's stopped seat. No answer: the shell polls the list until it is up.
-    fn wake_profile(&self, addr: String, mgmt: u16, fp_hex: &str, id: String) {
-        let Some(pin) = shared::parse_fp(fp_hex) else {
+    /// Start a profile's stopped seat. The shell polls the list until it is up; a seat that does
+    /// not start ends its wait, with why.
+    fn wake_profile(&self, addr: String, mgmt: u16, fp_hex: String, id: String) {
+        let Some((identity, pin)) = self.mgmt_certs(&fp_hex) else {
             return;
         };
-        let identity = self.identity.clone();
+        let console = self.handles.console.clone();
         std::thread::Builder::new()
             .name("punktfunk-webos-console-wakeseat".into())
             .spawn(move || {
                 if let Err(e) = profiles::wake(&addr, mgmt, &identity, pin, &id) {
                     tracing::info!(%addr, %id, error = ?e, "console: profile seat did not wake");
+                    // `classify` files a 403 as `NotPaired`. The shell wakes seats on paired hosts
+                    // only, so here it is the host's refusal.
+                    let answer = match e {
+                        LibraryError::NotPaired => SeatWake::Refused,
+                        e => SeatWake::Failed(e.phrase()),
+                    };
+                    console.set_seat_wake(&fp_hex, &id, answer);
                 }
             })
             .ok();
     }
 
-    /// Drop the pinned certificate and keep the record: the next connect asks for a PIN
-    /// again, and the row's key changes with its fingerprint.
+    /// Drop both pinned certificates through the shared edit; the carousel re-reads on a change.
     fn unpair_host(&self, key: &str) {
-        self.store.edit(|state| {
-            let Some(i) = shared::find_known(&state.known_hosts, key) else {
-                tracing::warn!(%key, "console: unpair for an unknown host");
-                return false;
-            };
-            let host = &mut state.known_hosts[i];
-            host.fp_hex.clear();
-            host.paired = false;
-            true
-        });
+        self.store.edit(|state| shared::unpair_host(state, key));
     }
 
     /// Create or replace one profile in the document; the shell reads its catalog from there.
@@ -650,7 +701,7 @@ impl Service {
         // Dropping the old receivers cancels them.
         self.art = None;
         // Unpinned, this TV's certificate and the covers' fetches go to whoever answers.
-        let Some(pin) = shared::parse_fp(fp_hex) else {
+        let Some((name, certs)) = shared::parse_fp(fp_hex).zip(self.mgmt_certs(fp_hex)) else {
             self.handles.library.set_phase(
                 &req,
                 LibraryPhase::Error {
@@ -663,15 +714,7 @@ impl Service {
         };
         // A host card opening: its screens too, when due.
         let screens = self.screens_due(fp_hex).then(|| self.screens_tx.clone());
-        let rx = library::load_games_async(
-            addr.to_string(),
-            port,
-            mgmt,
-            self.identity.clone(),
-            Some(pin),
-            budget::REQUEST,
-            screens,
-        );
+        let rx = library::load_games_async(addr.to_string(), port, mgmt, name, certs, budget::REQUEST, screens);
         self.games = Some((req, rx));
     }
 
@@ -701,15 +744,18 @@ impl Service {
                 return;
             }
         };
-        self.note_reachable(loaded.fingerprint, &loaded.host, loaded.port, true);
+        self.note_reachable(Some(loaded.name), &loaded.host, loaded.port, true);
         self.handles.library.set_games(&req, to_model(&games));
         self.handles.library.set_stale(Stale::No);
+        let Some((identity, pin)) = self.mgmt_certs(&shared::hex(loaded.name)) else {
+            return;
+        };
         self.art = Some(spawn_art(
             loaded.host,
             loaded.mgmt_port,
             loaded.port,
-            self.identity.clone(),
-            loaded.fingerprint,
+            identity,
+            Some(pin),
             games,
         ));
     }
@@ -729,14 +775,15 @@ impl Service {
 
     // ---- pairing -----------------------------------------------------------------------
 
-    /// Run one pairing on its own thread: `ask` is the PIN ceremony or a request for access.
-    /// Reports Busy under `req` now; [`Self::drain_pair`] reports Paired or Failed.
+    /// Run one pairing on its own thread: `ask` is the PIN ceremony or a request for access,
+    /// each offering this TV's ML-DSA-87 identity ([`pq_offer`]). Reports Busy under `req` now;
+    /// [`Self::drain_pair`] reports Paired or Failed.
     fn start_pair(
         &mut self,
         addr: String,
         port: u16,
         req: RequestKey,
-        ask: impl FnOnce(&str, u16, &(String, String)) -> Result<[u8; 32], String> + Send + 'static,
+        ask: impl FnOnce(&str, u16, &(String, String)) -> Result<PairedHost, String> + Send + 'static,
     ) {
         self.handles.console.set_pair(PairStatus {
             req: req.clone(),
@@ -776,8 +823,8 @@ impl Service {
 
     fn finish_pair(&mut self, outcome: PairOutcome) {
         let req = outcome.req.clone();
-        let fingerprint = match &outcome.result {
-            Ok(fp) => *fp,
+        let paired = match &outcome.result {
+            Ok(paired) => *paired,
             Err(e) => {
                 tracing::warn!("console: pairing failed: {e}");
                 let phase = PairPhase::Failed(e.clone());
@@ -786,15 +833,16 @@ impl Service {
             }
         };
         tracing::info!("console: paired with {}:{}", outcome.addr, outcome.port);
-        let key = self.remember_paired(outcome, fingerprint);
+        let key = self.remember_paired(outcome, paired);
         let phase = PairPhase::Paired { key };
         self.handles.console.set_pair(PairStatus { req, phase });
     }
 
     /// Save a host this TV just paired with, returning its row key. The advert it learns from is
     /// the one carrying the pin it answered with: at a shared address, the other OS's is not it.
-    fn remember_paired(&mut self, outcome: PairOutcome, fingerprint: [u8; 32]) -> String {
-        let fp_hex = shared::hex(fingerprint);
+    /// The record takes the pairing's ML-DSA-87 pin, or loses the old one when it got none.
+    fn remember_paired(&mut self, outcome: PairOutcome, paired: PairedHost) -> String {
+        let fp_hex = shared::hex(paired.host);
         let key = shared::host_key(&fp_hex, &outcome.addr, outcome.port);
         let advert = self.discovered.iter().find(|d| {
             pf_client_core::trust::same_pin(&d.fp_hex, &fp_hex)
@@ -815,7 +863,8 @@ impl Service {
                 },
                 ..KnownHost::default()
             };
-            record.set_fingerprint(fingerprint);
+            record.set_fingerprint(paired.host);
+            record.set_pq(paired.pq);
             shared::remember_host(state, record);
             true
         });
@@ -936,6 +985,7 @@ impl Service {
                     port: h.port,
                     mgmt: h.mgmt_port.unwrap_or(DEFAULT_MGMT_PORT),
                     fingerprint: h.fingerprint(),
+                    pq: h.pq(),
                 }
             })
             .collect();
@@ -957,13 +1007,15 @@ impl Service {
                     // or the other OS of a dual-boot box, is not this host.
                     let answered = NativeClient::probe_identity(&t.addr, t.port, budget::PROBE);
                     let online = answered.is_some() && t.fingerprint.is_none_or(|fp| answered == Some(fp));
-                    // Only a paired host that answered has anything to say about power, and
-                    // only that pairing's own access mask decides it.
-                    let rights = (online && t.fingerprint.is_some())
-                        .then(|| power::probe_rights(&t.addr, t.mgmt, &identity, t.fingerprint).ok())
-                        .flatten();
-                    if online && t.screens {
-                        let answer = library::fetch_targets(&t.addr, t.mgmt, &identity, t.fingerprint);
+                    // Only a paired host that answered has anything to say about power or screens,
+                    // and only that pairing's own access mask decides it.
+                    let certs = t
+                        .fingerprint
+                        .filter(|_| online)
+                        .map(|name| store::mgmt_certs(&identity, name, t.pq));
+                    let rights = certs.and_then(|(id, pin)| power::probe_rights(&t.addr, t.mgmt, id, Some(pin)).ok());
+                    if let Some((id, pin)) = certs.filter(|_| t.screens) {
+                        let answer = library::fetch_targets(&t.addr, t.mgmt, id, Some(pin));
                         let _ = screens.send((t.key.clone(), answer));
                     }
                     if tx
@@ -1032,22 +1084,25 @@ impl Service {
 
     /// Write a Screen row's pick on a worker, then read the host's rows back for the card. Only
     /// a refusal says anything, worded as a failed host action; the pick shows once the rows land.
+    /// The call goes out on the identity [`Self::mgmt_certs`] picks; the pick names this TV's row
+    /// by its P-256 certificate.
     fn set_screen(&mut self, addr: String, mgmt: u16, fp_hex: &str, pick: Pick, label: String) {
         // The shell offers the section on paired hosts only, so a missing pin is a stale row.
-        let Some(pin) = shared::parse_fp(fp_hex) else {
+        let Some((identity, pin)) = self.mgmt_certs(fp_hex) else {
             return;
         };
         self.screens_asked.insert(fp_hex.to_string(), Instant::now());
-        let (key, identity, console, screens) = (
+        // The pick names this TV's row by its P-256 certificate, whichever pair goes out.
+        let (key, device, console, screens) = (
             fp_hex.to_string(),
-            self.identity.clone(),
+            self.identity.0.clone(),
             self.handles.console.clone(),
             self.screens_tx.clone(),
         );
         std::thread::Builder::new()
             .name("punktfunk-webos-console-screen".into())
             .spawn(move || {
-                if let Err(why) = library::put_pick(&addr, mgmt, &identity, Some(pin), &pick) {
+                if let Err(why) = library::put_pick(&addr, mgmt, &device, &identity, Some(pin), &pick) {
                     tracing::warn!("console: screen pick {pick:?} refused: {why}");
                     console.set_notice(pf_l10n::client::hostcard_action_failed(&label, why));
                 }
@@ -1146,11 +1201,10 @@ impl Service {
 
     fn host_action(&self, addr: String, mgmt: u16, fp_hex: &str, host_name: String, action_id: String, label: String) {
         // The shell offers power rows on paired hosts only, so a missing pin is a stale row.
-        let Some(pin) = shared::parse_fp(fp_hex) else {
+        let Some((identity, pin)) = self.mgmt_certs(fp_hex) else {
             return;
         };
         let pin = Some(pin);
-        let identity = self.identity.clone();
         let console = self.handles.console.clone();
         // A 202 is the last word: the host ends every session and acts a second later, so
         // there is nothing to poll and nothing to undo.
@@ -1174,14 +1228,14 @@ impl Service {
     /// Upload this TV's log to one host.
     fn send_logs(&self, addr: String, mgmt: u16, fp_hex: &str, host_name: String) {
         // The shell offers the row on paired hosts only, so a missing pin is a stale row.
-        let Some(pin) = shared::parse_fp(fp_hex) else {
+        let Some((identity, pin)) = self.mgmt_certs(fp_hex) else {
             return;
         };
         let target = HostTarget {
             name: host_name,
             addr,
             mgmt_port: mgmt,
-            identity: self.identity.clone(),
+            identity,
             pin,
         };
         let console = self.handles.console.clone();
@@ -1194,25 +1248,34 @@ impl Service {
             .ok();
     }
 
-    /// Measure the path to one host and report phases. Shell has already raised takeover.
+    /// Measure the path to one host and report phases. Shell has already raised takeover. A
+    /// pinned host with a record here is offered this TV's ML-DSA-87 identity, and the pin the
+    /// dial reports comes back on `pq_tx` under its name.
     fn speed_test(&self, key: String, addr: String, port: u16, fp_hex: &str, host_name: String) {
         let identity = self.identity.clone();
         let pin = shared::parse_fp(fp_hex);
-        let console = self.handles.console.clone();
+        // `Some` only for a record, whose own pin is the inner `Option`.
+        let record = pin.and_then(|_| self.store.with(|s| shared::record_named(s, fp_hex).map(|h| h.pq())));
+        let (console, pq_tx, name) = (self.handles.console.clone(), self.pq_tx.clone(), fp_hex.to_string());
         std::thread::Builder::new()
             .name("punktfunk-webos-console-speedtest".into())
             .spawn(move || {
                 // `Measuring` raises the takeover; every poll after it feeds the shell's graph.
                 console.advance_speed(&key, SpeedPhase::Measuring);
-                let probe =
-                    crate::session::probe::run_speed_probe(&addr, port, identity, pin, budget::SPEED_TEST, |o| {
+                let pq = record.map(|held| pf_client_core::trust::pq_trust_of(store::pq_identity(), held));
+                let keep = |news| {
+                    let _ = pq_tx.send((name, news));
+                };
+                let probe = pq.transpose().map_err(anyhow::Error::from).and_then(|pq| {
+                    crate::session::probe::run_speed_probe(&addr, port, identity, pin, pq.flatten(), keep, |o| {
                         console.advance_speed(
                             &key,
                             SpeedPhase::Progress {
                                 kbps: o.throughput_kbps,
                             },
                         )
-                    });
+                    })
+                });
                 match probe {
                     Ok(r) => {
                         let kbps = r.outcome.throughput_kbps;
@@ -1240,6 +1303,13 @@ impl Service {
             })
             .ok();
     }
+}
+
+/// This TV's ML-DSA-87 identity as a pairing offers it, or `None` when it can't be read: the
+/// pairing stays on P-256.
+fn pq_offer() -> Option<(&'static str, &'static str)> {
+    let (cert, key) = store::pq_identity()?;
+    Some((cert, key))
 }
 
 /// Whether a saved record and a live advert are the same host: two pins decide alone
@@ -1342,9 +1412,9 @@ fn spawn_wake(
 /// Disk first (`services::art`): leaving a shelf and coming back re-asks for every cover, and over Wi-Fi that was ~10 MB and the whole
 /// reason returning to the host list felt slow.
 ///
-/// Held to the pin the library list itself was fetched under: covers come over the same mTLS lane,
-/// and an unpinned agent would hand this TV's client certificate — and the cover cache and image
-/// decoder — to whoever answered at the host's address.
+/// Held to the host's pin, on the pair its record names: covers come over the same mTLS lane as
+/// the list, and an unpinned agent would hand this TV's client certificate — and the cover cache
+/// and image decoder — to whoever answered at the host's address.
 fn spawn_art(
     addr: String,
     mgmt: u16,
@@ -1437,6 +1507,7 @@ fn discovered_row(d: &DiscoveredHost) -> HostRow {
         online: true,
         mgmt_port: d.mgmt_port.unwrap_or(DEFAULT_MGMT_PORT),
         can_wake: false,
+        auto_wake_off: false,
         clipboard_sync: false,
         keep_addr: false,
         last_used: None,

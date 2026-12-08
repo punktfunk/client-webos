@@ -1,5 +1,6 @@
 //! A pad's part in a running stream: what the host is told it is, the input it must let go of,
-//! and its own `DualSense` effects and audio lanes. The slot table itself is [`super::pads`].
+//! and its own output lanes: a `DualSense`'s effects and audio, a Switch Pro's rumble reports. The
+//! slot table itself is [`super::pads`].
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -8,7 +9,7 @@ use pf_client_core::shortcuts::{Device, Engine, Shortcuts};
 
 use super::pads::{Pads, Slot};
 use crate::platform::webos::dualsense::{self, Feedback, Link};
-use crate::platform::webos::{gamepad, hidraw_sensors, pad_mic, usb_audio};
+use crate::platform::webos::{gamepad, hidraw_sensors, pad_mic, switch_pro, usb_audio};
 use crate::services::join::{join_with_timeout, SHUTDOWN_JOIN_TIMEOUT};
 use crate::services::store::{GamepadType, Settings};
 use crate::session::pad_audio::{self, Envelope, Envelopes};
@@ -27,7 +28,8 @@ pub(super) const PAD_AXES: [sdl3::gamepad::Axis; 6] = [
     sdl3::gamepad::Axis::TriggerRight,
 ];
 
-/// One `DualSense`'s own effects and audio lanes. Dropping it hands the pad back.
+/// One pad's own output lanes: a `DualSense`'s effects and audio, a Switch Pro's rumble reports.
+/// Dropping it hands the pad back.
 #[derive(Default)]
 pub(super) struct Extras {
     pub(super) feedback: Option<Feedback>,
@@ -37,9 +39,15 @@ pub(super) struct Extras {
     mic: Option<UsbWriter>,
     /// A wired pad's gyro and accelerometer, read off its hidraw node when it has no motion node.
     sensors: Option<hidraw_sensors::Reader>,
+    pub(super) switch: Option<switch_pro::Rumble>,
 }
 
 impl Extras {
+    /// Whether dropping this has nothing to hand back.
+    fn is_idle(&self) -> bool {
+        self.feedback.is_none() && self.usb_audio.is_none() && self.sensors.is_none() && self.switch.is_none()
+    }
+
     /// Hands this pad back before the caller takes it again, waiting — but never past
     /// [`SHUTDOWN_JOIN_TIMEOUT`]. The wait is what keeps a new link from racing the release of the
     /// old one; the ceiling is because that release rides Bluetooth replies and a card write, and
@@ -48,7 +56,7 @@ impl Extras {
         // As `retire`: unfiled here, because the index is taken again as soon as this returns.
         self.audio = None;
         let extras = std::mem::take(self);
-        if extras.feedback.is_none() && extras.usb_audio.is_none() && extras.mic.is_none() && extras.sensors.is_none() {
+        if extras.is_idle() {
             return;
         }
         let spawned = std::thread::Builder::new()
@@ -64,7 +72,7 @@ impl Extras {
         // Unfiled here, not on the thread: the index may be taken again before that thread runs.
         self.audio = None;
         let extras = std::mem::take(self);
-        if extras.feedback.is_some() || extras.usb_audio.is_some() || extras.mic.is_some() || extras.sensors.is_some() {
+        if !extras.is_idle() {
             let _ = std::thread::Builder::new()
                 .name("pad-retire".into())
                 .spawn(move || drop(extras));
@@ -122,9 +130,10 @@ impl Drop for UsbWriter {
     }
 }
 
-/// Declares pad `id` to the host and, for a real `DualSense`, starts its own effects and audio
-/// lanes on its own link — so several pads each get theirs. The pad-audio caps ride the arrival,
-/// which is why the two happen together. `registry` is `None` when the session renders no pad audio.
+/// Declares pad `id` to the host and starts its own lanes on its own link, so several pads each
+/// get theirs: a real `DualSense`'s effects and audio, a real Switch Pro's rumble reports. The
+/// pad-audio caps ride the arrival, which is why the two happen together. `registry` is `None`
+/// when the session renders no pad audio.
 pub(super) fn bring_up(
     connected: &Connected,
     pads: &mut Pads,
@@ -141,7 +150,7 @@ pub(super) fn bring_up(
     // Hands back whatever link this pad held before, so the new one does not race it.
     slot.extras.hand_back();
     let link = if slot.is_dualsense(setting) {
-        let link = dualsense::link_for(slot.path.as_deref(), slot.serial.as_deref());
+        let link = dualsense::link_for(gamepad::DUALSENSE, slot.path.as_deref(), slot.serial.as_deref());
         if link.is_none() {
             tracing::info!(
                 "pad {}: no Bluetooth or hidraw route to this DualSense — adaptive triggers off",
@@ -218,6 +227,29 @@ pub(super) fn bring_up(
             }
         }
         None => {}
+    }
+    if slot.is_switch_pro(setting) {
+        let link = dualsense::link_for(gamepad::SWITCH_PRO, slot.path.as_deref(), slot.serial.as_deref());
+        match &link {
+            Some(Link::Bluetooth(address)) => {
+                tracing::info!(
+                    "pad {}: Switch Pro over Bluetooth ({address}) takes rumble reports",
+                    slot.index
+                );
+            }
+            Some(Link::Usb(node)) => {
+                tracing::info!(
+                    "pad {}: Switch Pro over USB ({}) takes rumble reports",
+                    slot.index,
+                    node.path
+                );
+            }
+            None => tracing::info!(
+                "pad {}: no Bluetooth or hidraw route to this Switch Pro — level rumble only",
+                slot.index
+            ),
+        }
+        slot.extras.switch = link.and_then(switch_pro::Rumble::new);
     }
 }
 

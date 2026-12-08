@@ -2,7 +2,8 @@
 //!
 //! - [`load`] / [`save`] read and write the whole [`Persisted`] document.
 //! - [`StateWriter`] is what the app actually saves through: off-thread, coalescing.
-//! - [`load_or_create_identity`] handles the PEM pair, which stays outside the document.
+//! - [`load_or_create_identity`] and [`pq_identity`] handle the PEM pairs, which stay outside
+//!   the document.
 // The shell's `SettingsStore`. Gated with pf-console-ui itself (see Cargo.toml).
 #[cfg(target_os = "linux")]
 pub mod console;
@@ -14,13 +15,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
+use punktfunk_core::client::PqPin;
 
 use crate::core::VERSION;
 
 pub use crate::core::model::{AudioRoutePref, CodecPref, ExitAction, GamepadType, Persisted};
 pub use crate::core::settings::TvSettings;
 pub use crate::services::paths::app_dir;
-pub use identity::load_or_create_identity;
+pub use identity::{load_or_create_identity, pq_identity};
 pub use pf_client_core::trust::Settings;
 pub use writer::StateWriter;
 
@@ -87,6 +89,27 @@ fn stamp_version(state: &mut Persisted, migrated: bool) {
         Ok(()) => tracing::info!("stamped settings.json with version {VERSION}"),
         Err(e) => tracing::warn!("could not stamp document version: {e:#}"),
     }
+}
+
+/// Keeps the ML-DSA-87 pin a reconnect to the host named `name` reported: load, set it on the
+/// record pinned to that name ([`shared::keep_pq_pin`]), save. For the stream loop only, while no
+/// menu store is up; the menu's writer flushes before the loop starts.
+pub fn keep_pq_pin(name: [u8; 32], pin: PqPin) {
+    let mut state = load();
+    if !shared::keep_pq_pin(&mut state, &shared::hex(name), pin) {
+        return;
+    }
+    if let Err(e) = save(&state) {
+        tracing::warn!(error = %format!("{e:#}"), "host's ML-DSA-87 pin not saved");
+    }
+}
+
+/// The identity and pin a management call to the host named `name` goes out with, `held` being
+/// the ML-DSA-87 pin its record holds ([`pf_client_core::trust::mgmt_certs_of`]). The ML-DSA-87
+/// identity counts once this process holds it; this never makes it, so the menu thread can call it.
+pub fn mgmt_certs(identity: &(String, String), name: [u8; 32], held: Option<PqPin>) -> (&(String, String), [u8; 32]) {
+    let pq = held.and_then(|_| identity::pq_identity_loaded());
+    pf_client_core::trust::mgmt_certs_of(identity, pq, name, held)
 }
 
 /// Writes the whole document: its `settings` object is the shared schema verbatim (see [`shared`]).

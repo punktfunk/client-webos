@@ -6,7 +6,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use punktfunk_core::client::NativeClient;
 use punktfunk_core::input::InputEvent;
@@ -198,21 +198,46 @@ impl Connected {
     /// Drains the host→client gamepad feedback planes (non-blocking) and applies them to the
     /// physical pad. Call once per main-loop tick.
     ///
-    /// Every command is routed by its pad index to that pad's own handle and `DualSense` link. The
-    /// two planes go to different places, because each has one route that works for every
-    /// controller rather than only one:
+    /// Every command is routed by its pad index to that pad's own handle and links. The planes go
+    /// to different places, because each has one route that works for every controller rather
+    /// than only one:
     ///   * **rumble** → SDL's evdev force feedback (`Gamepad::set_rumble`, plus
     ///     `set_rumble_triggers` for the impulse-trigger motors on pads that have them), which
     ///     works on any pad the TV has bound, except a Bluetooth `DualSense` on SDL's HIDAPI
     ///     driver (rumble needs enhanced reports, which stay off);
     ///   * **`DualSense` HID feedback** (adaptive triggers, lightbar, player LEDs) → the pad's
-    ///     Bluetooth address or wired hidraw node (see [`crate::platform::webos::dualsense`]).
+    ///     Bluetooth address or wired hidraw node (see [`crate::platform::webos::dualsense`]);
+    ///   * **Switch rumble reports** → a Switch Pro's own link
+    ///     ([`crate::platform::webos::switch_pro`]). From the first one on they play the pad's
+    ///     motors and its levels are skipped, until a write fails.
     ///
-    /// Both drains run even when their sink is absent: the planes are bounded queues, and leaving
-    /// one unread would let it fill and then discard the *newest* events — including, for rumble,
-    /// the zero that stops a motor.
+    /// HID output drains first, so a level that arrives with a pad's first Switch rumble report is
+    /// dropped, not played. Both drains run even when their sink is absent: the planes are bounded
+    /// queues, and leaving one unread would let it fill and then discard the *newest* events —
+    /// including, for rumble, the zero that stops a motor.
     pub(super) fn pump_feedback_once(&self, pads: &mut super::pads::Pads) {
         let client = &self.client;
+        let mut budget = FEEDBACK_DRAIN_BUDGET;
+        while budget > 0 {
+            let Ok(event) = client.next_hidout(Duration::ZERO) else {
+                break;
+            };
+            budget -= 1;
+            let Some(slot) = pads.wire_mut(event.pad()) else {
+                continue;
+            };
+            let switch_report = crate::core::switch_pro::report(&event);
+            if let (Some(route), Some(report)) = (slot.extras.switch.as_mut(), switch_report) {
+                if route.take(report, slot.level, Instant::now()) && slot.rumble() {
+                    // The reports own the motors from here on: stop the level playing.
+                    let _ = slot.pad.set_rumble(0, 0, 0);
+                    slot.level = Some((false, Instant::now()));
+                }
+            } else if let Some(feedback) = slot.extras.feedback.as_mut() {
+                feedback.apply(&event);
+            }
+        }
+
         // `next_rumble_command` is the policy-engine API: it already resolves lease expiry, stale
         // legacy hosts and close-drain zeros, so commands apply verbatim — all-zero stops now.
         let mut budget = FEEDBACK_DRAIN_BUDGET;
@@ -229,9 +254,13 @@ impl Connected {
             if slot.extras.audio.as_ref().is_some_and(|audio| audio.envelope.active()) {
                 continue;
             }
+            if slot.extras.switch.as_mut().is_some_and(|route| !route.levels()) {
+                continue;
+            }
             // SDL treats 0 as "until changed" not "stop now" — desired since the policy
             // engine sends explicit zeros to stop. Don't floor to avoid cutting held rumble short.
             if slot.rumble() && slot.pad.set_rumble(cmd.low, cmd.high, cmd.backstop_ms).is_ok() {
+                slot.level = Some(((cmd.low, cmd.high) != (0, 0), Instant::now()));
                 let n = RUMBLE_APPLIED.fetch_add(1, Ordering::Relaxed) + 1;
                 if n == 1 || n % 30 == 0 {
                     tracing::debug!(
@@ -259,17 +288,6 @@ impl Connected {
                 if slot.rumble() {
                     let _ = slot.pad.set_rumble(low, high, 0);
                 }
-            }
-        }
-
-        let mut budget = FEEDBACK_DRAIN_BUDGET;
-        while budget > 0 {
-            let Ok(event) = client.next_hidout(Duration::ZERO) else {
-                break;
-            };
-            budget -= 1;
-            if let Some(feedback) = pads.wire_mut(event.pad()).and_then(|s| s.extras.feedback.as_mut()) {
-                feedback.apply(&event);
             }
         }
     }

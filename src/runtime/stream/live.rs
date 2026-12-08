@@ -267,6 +267,7 @@ impl App {
             slot.extras.retire();
             if slot.rumble() {
                 let _ = slot.pad.set_rumble(0, 0, 0);
+                slot.level = Some((false, Instant::now()));
             }
             if slot.triggers() {
                 let _ = slot.pad.set_rumble_triggers(0, 0, 0);

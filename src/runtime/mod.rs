@@ -24,8 +24,16 @@ impl PendingConnect {
         self.handle.as_ref().is_none_or(std::thread::JoinHandle::is_finished)
     }
 
-    fn join(mut self) -> std::thread::Result<Result<session::Connected>> {
-        self.handle.take().expect("pending connect handle").join()
+    /// The connect's result, and what its dial changed of the host's ML-DSA-87 pin, which is
+    /// there whether the connect ended `Ok` or `Err`.
+    fn join(
+        mut self,
+    ) -> (
+        std::thread::Result<Result<session::Connected>>,
+        Option<punktfunk_core::client::PqPin>,
+    ) {
+        let joined = self.handle.take().expect("pending connect handle").join();
+        (joined, self.attempt.pq_pin())
     }
 }
 
@@ -133,10 +141,12 @@ fn spawn_connect(
     target: ConnectTarget,
     settings: store::Settings,
 ) -> Result<PendingConnect> {
-    let (host, port, fp, launch, profile) = (
+    let (host, port, fp, pq, saved, launch, profile) = (
         target.host,
         target.port,
         target.fingerprint,
+        target.pq,
+        target.saved,
         target.launch,
         target.profile,
     );
@@ -158,6 +168,8 @@ fn spawn_connect(
                     audio_channels: settings.audio_channels,
                     identity,
                     pin: Some(fp),
+                    pq,
+                    offer_pq: saved,
                     launch,
                     profile,
                     // The Connecting card and the reconnect toast both cancel it. Waiting on an

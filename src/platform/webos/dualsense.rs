@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 
 use punktfunk_core::quic::HidOutput;
 
+use super::gamepad::Pad;
 use super::ls2;
 use super::proc_input;
 use crate::services::feedback::{Mailbox, Pending, Received};
@@ -43,7 +44,7 @@ static TRIGGERS_SEEN: AtomicU32 = AtomicU32::new(0);
 
 /// `hid/internal/sendData` — the only one of the three HID methods that works. `getReport`
 /// hangs on a pad that doesn't answer; `setReport` refuses with error 4 whatever the payload.
-const SEND_DATA_URI: &CStr = c"luna://com.webos.service.bluetooth2/hid/internal/sendData";
+pub(super) const SEND_DATA_URI: &CStr = c"luna://com.webos.service.bluetooth2/hid/internal/sendData";
 
 /// Bluetooth `DualSense` output report, per Linux `hid-playstation`'s
 /// `dualsense_output_report_bt`: `0x31`, seq/tag, tag, the 47-byte common block, 24 reserved
@@ -164,22 +165,22 @@ pub enum Link {
     Usb(crate::platform::webos::hidraw::Hidraw),
 }
 
-/// The link for the `DualSense` SDL opened at `path` (`SDL_GetGamepadPath`) with `serial`,
-/// so each of several pads gets its own effects. `None` when no route is found.
+/// The link for the `pad` SDL opened at `path` (`SDL_GetGamepadPath`) with `serial`, so each of
+/// several pads gets its own output. `None` when no route is found.
 ///
 /// SDL's evdev backend names `/dev/input/eventN`, matched to its `/proc/bus/input/devices` record
 /// by handler; its HIDAPI backend names the hidraw node itself and reports the MAC as serial.
-/// With nothing to match on, a lone `DualSense` is still unambiguous.
-pub fn link_for(path: Option<&str>, serial: Option<&str>) -> Option<Link> {
+/// With nothing to match on, a lone pad of that kind is still unambiguous.
+pub fn link_for(pad: Pad, path: Option<&str>, serial: Option<&str>) -> Option<Link> {
     use crate::platform::webos::hidraw::Hidraw;
     let serial_mac = serial.and_then(mac_from_serial);
     if let Some(node) = path.filter(|p| p.starts_with("/dev/hidraw")) {
-        return Hidraw::open_wired(node)
+        return Hidraw::open_wired(node, pad)
             .map(Link::Usb)
             .or_else(|| serial_mac.or_else(|| Hidraw::uniq_of(node)).map(Link::Bluetooth));
     }
     let devices = std::fs::read_to_string("/proc/bus/input/devices").ok()?;
-    let blocks: Vec<&str> = dualsense_blocks(&devices).collect();
+    let blocks: Vec<&str> = pad_blocks(pad, &devices).collect();
     let event = path.and_then(|p| p.rsplit('/').next());
     let by_handler = event.and_then(|event| {
         blocks
@@ -223,11 +224,11 @@ pub fn link_for(path: Option<&str>, serial: Option<&str>) -> Option<Link> {
         .into_iter()
         .flatten()
         .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-        .find_map(|name| Hidraw::open_wired(&format!("/dev/{name}")));
+        .find_map(|name| Hidraw::open_wired(&format!("/dev/{name}"), pad));
     if let Some(node) = from_sysfs {
         return Some(Link::Usb(node));
     }
-    let mut wired = Hidraw::wired();
+    let mut wired = Hidraw::wired(pad);
     // A node reporting another MAC is another pad; the lone node stands in only when it cannot say.
     let index = wired
         .iter()
@@ -236,40 +237,43 @@ pub fn link_for(path: Option<&str>, serial: Option<&str>) -> Option<Link> {
     Some(Link::Usb(wired.swap_remove(index).0))
 }
 
-/// SDL's HIDAPI `DualSense` serial is the MAC as `aa-bb-cc-dd-ee-ff`; `bluetooth2` wants `aa:bb:…`.
+/// SDL's HIDAPI serial for a `DualSense` or a Switch Pro is the MAC as `aa-bb-cc-dd-ee-ff`;
+/// `bluetooth2` wants `aa:bb:…`.
 pub(crate) fn mac_from_serial(serial: &str) -> Option<String> {
     punktfunk_core::wol::parse_mac(serial.trim())?;
     Some(serial.trim().to_ascii_lowercase().replace('-', ":"))
 }
 
-/// The `/proc/bus/input/devices` records of every connected `DualSense`. One pad publishes three
+/// The `/proc/bus/input/devices` records of every connected `pad`. A `DualSense` publishes three
 /// of them, and only some carry the field a caller wants.
 ///
 /// Matched on the `I:` ids first, and on the name only as a fallback: the kernel takes the input
 /// device's name straight from the HID/Bluetooth product name (`input_dev->name = hdev->name` in
-/// `hid-playstation`), and the pad advertises itself as a plain "Wireless Controller" — so a set
-/// that decorates the name is the lucky case, not the rule. The ids are the pad either way.
-fn dualsense_blocks<'a>(devices: &'a str) -> impl Iterator<Item = &'a str> + 'a {
-    proc_input::records(devices).filter(|block| {
+/// `hid-playstation`), and a `DualSense` advertises itself as a plain "Wireless Controller" — so a
+/// set that decorates the name is the lucky case, not the rule. The ids are the pad either way.
+fn pad_blocks(pad: Pad, devices: &str) -> impl Iterator<Item = &str> {
+    proc_input::records(devices).filter(move |block| {
         block.lines().any(|l| {
-            (l.starts_with("I: ") && is_dualsense_ids(l))
-                || (l.starts_with("N: Name=") && l.to_ascii_lowercase().contains("dualsense"))
+            (l.starts_with("I: ") && has_ids(pad, l))
+                || pad
+                    .name
+                    .is_some_and(|name| l.starts_with("N: Name=") && l.to_ascii_lowercase().contains(name))
         })
     })
 }
 
-/// Sony's vendor plus a `DualSense`/`Edge` product on a `/proc/bus/input/devices` `I:` line.
-/// The same pair [`super::hidraw`] opens a node by.
-fn is_dualsense_ids(id_line: &str) -> bool {
-    use super::gamepad::{DUALSENSE_EDGE_PID, DUALSENSE_PID, SONY_VID};
+/// `pad`'s vendor and one of its products on a `/proc/bus/input/devices` `I:` line. The same pair
+/// [`super::hidraw`] opens a node by.
+fn has_ids(pad: Pad, id_line: &str) -> bool {
     let field = |key: &str| {
         id_line
             .split_whitespace()
             .find_map(|f| f.strip_prefix(key))
             .and_then(|v| u16::from_str_radix(v, 16).ok())
     };
-    field("Vendor=") == Some(SONY_VID)
-        && field("Product=").is_some_and(|p| p == DUALSENSE_PID || p == DUALSENSE_EDGE_PID)
+    field("Vendor=")
+        .zip(field("Product="))
+        .is_some_and(|(vendor, product)| pad.is(vendor, product))
 }
 
 /// Owns the pad's feedback state and the thread that ships it.
@@ -584,11 +588,12 @@ impl SpeakerLane {
     }
 }
 
-/// `reportData` as a bare int array — **no `reportId` key**. The service validates the whole
-/// object against a strict schema, so one extra property fails the call outright.
+/// `reportData` as a bare int array — **no `reportId` key**: the report's first byte is its id.
+/// The service validates the whole object against a strict schema, so one extra property fails the
+/// call outright.
 ///
 /// Written into `buf`, reused across reports: ~94 a second on the audio lane.
-fn payload_for<'a>(buf: &'a mut Vec<u8>, address: &str, report: &[u8]) -> anyhow::Result<&'a CStr> {
+pub(super) fn payload_for<'a>(buf: &'a mut Vec<u8>, address: &str, report: &[u8]) -> anyhow::Result<&'a CStr> {
     buf.clear();
     buf.extend_from_slice(b"{\"address\":\"");
     buf.extend_from_slice(address.as_bytes());
@@ -968,6 +973,7 @@ fn sender_loop(address: &str, mailbox: &Mailbox<State>, coils: Option<Arc<Envelo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::webos::gamepad::{DUALSENSE, SWITCH_PRO};
 
     /// The seal is what the pad checks before it plays anything, and a wrong one is invisible:
     /// the Bluetooth service still answers `returnValue:true` for every dropped report.
@@ -1033,7 +1039,11 @@ mod tests {
     }
 
     fn address_in(devices: &str) -> Option<String> {
-        dualsense_blocks(devices).find_map(bluetooth_address)
+        pad_address(DUALSENSE, devices)
+    }
+
+    fn pad_address(pad: Pad, devices: &str) -> Option<String> {
+        pad_blocks(pad, devices).find_map(bluetooth_address)
     }
 
     /// A wired pad publishes the same `Uniq` as a paired one, so only `I: Bus=` tells them apart.
@@ -1064,6 +1074,17 @@ mod tests {
         assert_eq!(address_in(PLAIN), Some("aa:bb:cc:dd:ee:ff".into()));
         assert_eq!(address_in(EDGE), Some("11:22:33:44:55:66".into()));
         assert_eq!(address_in(OTHER), None, "another vendor's pad is not a DualSense");
+    }
+
+    /// A Switch Pro is found by its ids alone: a pad that only calls itself one is not it.
+    #[test]
+    fn a_switch_pro_is_matched_by_its_ids_only() {
+        const PRO: &str = "I: Bus=0005 Vendor=057e Product=2009 Version=8001\nN: Name=\"Pro Controller\"\nU: Uniq=98:B6:E9:01:02:03\n";
+        const LOOKALIKE: &str = "I: Bus=0005 Vendor=2dc8 Product=6003 Version=0001\nN: Name=\"Pro Controller\"\nU: Uniq=E4:17:D8:01:02:03\n";
+
+        assert_eq!(pad_address(SWITCH_PRO, PRO), Some("98:b6:e9:01:02:03".into()));
+        assert_eq!(pad_address(SWITCH_PRO, LOOKALIKE), None);
+        assert_eq!(address_in(PRO), None, "a Switch Pro is not a DualSense");
     }
 
     /// The overfeed that broke speech up: a tick that overran used to fire again immediately.
