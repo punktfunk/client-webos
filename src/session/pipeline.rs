@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context, Result};
 use punktfunk_core::client::NativeClient;
+use punktfunk_core::reanchor::DecoderClass;
 use punktfunk_core::session::Frame;
 
 use crate::core::media::{AudioPlane, AudioSink, VideoSink};
@@ -278,11 +279,22 @@ fn spawn_video_thread(
     present_priority: pf_client_core::trust::PresentPriority,
     route: AudioRoutePref,
 ) -> Result<std::thread::JoinHandle<()>> {
+    let codec = client.video_format().codec;
+    // A refresh wave overwrites a damaged H.264 or HEVC picture as NDL decodes it. AV1 loads
+    // each frame's entropy state from the last, so a wave on a missing frame heals nothing.
+    let decoder = if codec == punktfunk_core::quic::CODEC_AV1 {
+        DecoderClass::Strict
+    } else {
+        DecoderClass::Lenient
+    };
+    // Said for each load: the host may move the session to a codec whose decoder heals.
+    client.set_wave_heals(decoder == DecoderClass::Lenient);
     let cfg = SinkConfig {
         stream_hz: client.mode().refresh_hz,
         report_decode_latency: client.wants_decode_latency(),
         present_priority,
-        hevc: client.video_format().codec == punktfunk_core::quic::CODEC_HEVC,
+        hevc: codec == punktfunk_core::quic::CODEC_HEVC,
+        decoder,
     };
     let audio_rides_plane = route.on_ndl_plane();
     let (client, reformat, stop, stats) = (client.clone(), reformat.clone(), stop.clone(), stats.clone());

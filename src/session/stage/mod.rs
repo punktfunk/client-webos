@@ -1,10 +1,10 @@
 //! The single place that talks to the video decoder.
 //!
 //! Everything between "an access unit arrived" and "NDL has been fed" lives here: host-PTS
-//! mapping on the negotiated stream's frame interval, backlog sampling,
-//! freeze-until-reanchor, and keyframe-request throttling. The video pump keeps only the
-//! parts that are wire-shaped — pulling frames, and *how* a keyframe is asked for, which it
-//! answers to [`SinkResult::NeedKeyframe`] with `NativeClient::request_keyframe`.
+//! mapping on the negotiated stream's frame interval, backlog sampling, and which access units
+//! the decoder takes after a loss. The video pump keeps only the parts that are wire-shaped —
+//! pulling frames, reporting them to core's recovery, and *how* a keyframe is asked for, which
+//! it answers to [`SinkResult::NeedKeyframe`] with `NativeClient::request_keyframe`.
 //!
 //! Slice-progressive reassembly sits in [`parts`], on its own so it stays testable.
 
@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use pf_client_core::trust::PresentPriority;
 use punktfunk_core::quic;
+use punktfunk_core::reanchor::DecoderClass;
 
 use crate::core::media::{AudioPlane, VideoSink, VideoSinkCaps};
 use crate::session::timeline::{ms, CadenceTrace, Pacing, PacingHealth};
@@ -37,20 +38,21 @@ pub struct WireFrame<'a> {
     /// Slice-progressive piece info, `None` for a whole-AU delivery
     /// (`punktfunk_core::session::FramePart`).
     pub part: Option<punktfunk_core::session::FramePart>,
-    /// This frame can restart decoding on its own (IDR, or an LTR recovery anchor).
-    pub reanchor: bool,
-    /// Loss was detected at or before this frame — a sequence gap, or a frame the transport
-    /// dropped.
-    pub loss: bool,
+    /// The frame's wire flags: `FLAG_SOF` and the host's recovery marks.
+    pub flags: u32,
+    /// Frames lost ahead of this one, 0 for none (`NativeClient::recovery_on_au`).
+    pub gap: u32,
 }
 
 /// What the stage worked out about one delivery before feeding it.
 #[derive(Clone, Copy)]
 struct FrameFlags {
-    reanchor: bool,
-    loss: bool,
-    /// Host frame index, for logs only.
-    index: u64,
+    wire: u32,
+    /// AUs lost ahead of this one: on the link, or to a decoder left on a truncated AU.
+    gap: u32,
+    /// Not a later piece of a sliced AU. The loss rule decides here; later pieces follow.
+    head: bool,
+    index: u32,
     /// One piece of a slice-progressive AU; decoder takes it but can't present. Reference points
     /// hang off the piece that completes the AU. `false` on whole-AU path.
     partial: bool,
@@ -61,10 +63,9 @@ pub enum SinkResult {
     /// Fed to the decoder. `decode_us` is the latency figure for the host's ABR
     /// controller, present only when the sink was built with `report_decode_latency`.
     Presented { decode_us: Option<u32> },
-    /// Nothing reached the decoder — frozen, or the play was refused — and no keyframe request
-    /// is due yet.
+    /// Nothing reached the decoder: the AU is withheld after a loss, or belongs to one that is.
     Held,
-    /// Skipped or failed, and the throttle allows asking the host for a keyframe now.
+    /// Nothing reached the decoder, and only a keyframe restarts it. Core spaces the asks.
     NeedKeyframe,
     /// The decoder is gone and no frame will present again on it — see
     /// [`crate::core::media::VideoSink::is_dead`]. The pump ends the session on this rather than
@@ -83,6 +84,8 @@ pub struct SinkConfig {
     pub report_decode_latency: bool,
     /// The stream is HEVC, whose anchors may need a POC bridge.
     pub hevc: bool,
+    /// What this load's decoder does with a frame whose reference it lacks.
+    pub decoder: DecoderClass,
 }
 
 /// Sampling cadence for the backlog diagnostic: one FFI call each.
@@ -117,7 +120,7 @@ pub struct VideoStage {
     /// AU's mapped timestamp, held open across its pieces. Mapped once per AU; repeated mapping
     /// per piece teaches the mapping the AU's tail arrival and inflates jitter.
     au_base_ns: Option<u64>,
-    /// Hold state and the keyframe throttle — see [`Recovery`].
+    /// Which AUs the decoder takes after a loss — see [`Recovery`].
     recovery: Recovery,
     /// Whether the feed path reads a clock, and the open picture's submit cost — see [`FeedTiming`].
     timing: FeedTiming,
@@ -150,7 +153,7 @@ impl VideoStage {
         };
         let pacing = Pacing::new(1_000_000_000 / u64::from(stream_hz), priority, caps.holds_pts);
         let timing = FeedTiming::new(cfg.report_decode_latency);
-        let recovery = Recovery::new(Arc::clone(&stats));
+        let recovery = Recovery::new(Arc::clone(&stats), cfg.decoder);
         tracing::info!(?priority, stream_hz, "video presentation");
         Self {
             parts: AuParts::default(),
@@ -263,7 +266,7 @@ impl VideoStage {
         self.parts_fed
     }
 
-    /// Whether a freeze-until-reanchor hold is currently active (stats/logging). A SNAPSHOT — for
+    /// Whether AUs are being withheld after a loss right now (stats/logging). A SNAPSHOT — for
     /// whether one happened at all, see [`Self::hold_totals`].
     pub fn holding(&self) -> bool {
         self.recovery.holding()
@@ -296,15 +299,15 @@ impl VideoStage {
 
     /// Present one delivery or skip it. Owns AU reassembly, timeline, and timestamp mapping.
     pub fn submit(&mut self, frame: &WireFrame<'_>) -> SinkResult {
-        // AU with missing predecessor is undecodable; only reanchor clears it.
         let PartStep::Feed { partial, lost_parts } = self.parts.step(frame, self.caps.partial_au) else {
             self.abandon_open_au();
             return SinkResult::Held;
         };
         let flags = FrameFlags {
-            reanchor: frame.reanchor,
-            loss: frame.loss || lost_parts,
-            index: u64::from(frame.index),
+            wire: frame.flags,
+            gap: frame.gap.max(u32::from(lost_parts)),
+            head: frame.part.is_none_or(|part| part.first),
+            index: frame.index,
             partial,
         };
         let result = self.feed(frame.data, frame.pts_ns, flags);
@@ -338,13 +341,13 @@ impl VideoStage {
         }
         let bridges = match self.recovery.gate(&flags) {
             HoldGate::Feed => Vec::new(),
-            // The real timeline just jumped (freeze then reanchor) — nothing about the pre-hold
-            // accumulator is worth continuing.
+            // The real timeline just jumped over the lost frames — nothing about the accumulator
+            // from before them is worth continuing.
             HoldGate::Resume => {
                 self.reset_timeline();
                 self.poc_bridge
                     .as_mut()
-                    .map_or_else(Vec::new, |bridge| bridge.bridges(au, flags.index))
+                    .map_or_else(Vec::new, |bridge| bridge.bridges(au, u64::from(flags.index)))
             }
             HoldGate::Skip(result) => return result,
         };
@@ -378,7 +381,7 @@ impl VideoStage {
             Ok(()) if flags.partial => SinkResult::Presented { decode_us: None },
             Ok(()) => {
                 if let Some(bridge) = &mut self.poc_bridge {
-                    bridge.note_fed(au, flags.index);
+                    bridge.note_fed(au, u64::from(flags.index));
                 }
                 // Clock read is per-picture vDSO; guarded by timing gate.
                 if self.timing.timed() {
@@ -391,16 +394,10 @@ impl VideoStage {
                     decode_us: self.timing.reports_decode().then_some(au_feed_us),
                 }
             }
-            // Refused piece wasn't presented; Held keeps caller's AU bookkeeping honest.
             Err(e) => {
-                if self
-                    .recovery
-                    .on_play_error(&e, &flags, base_ns, self.sink.as_ref(), self.caps)
-                {
-                    SinkResult::NeedKeyframe
-                } else {
-                    SinkResult::Held
-                }
+                self.recovery
+                    .on_play_error(&e, &flags, base_ns, self.sink.as_ref(), self.caps);
+                SinkResult::NeedKeyframe
             }
         }
     }
@@ -412,6 +409,8 @@ mod tests {
     use std::cell::Cell;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::Mutex;
+
+    use punktfunk_core::packet::{FLAG_SOF, USER_FLAG_RECOVERY_ANCHOR, USER_FLAG_RECOVERY_POINT};
 
     use crate::core::media::{AudioFormat, MediaClock, NotReady, Samples};
 
@@ -571,6 +570,7 @@ mod tests {
                 present_priority,
                 report_decode_latency: false,
                 hevc: false,
+                decoder: DecoderClass::Lenient,
             },
         );
         Harness { stage, clock, fed }
@@ -614,8 +614,8 @@ mod tests {
             pts_ns: u64::from(index) * 16_666_667,
             index,
             part: part.map(|(first, last, offset)| punktfunk_core::session::FramePart { offset, first, last }),
-            reanchor,
-            loss,
+            flags: if reanchor { USER_FLAG_RECOVERY_ANCHOR } else { 0 },
+            gap: u32::from(loss),
         }
     }
 
@@ -625,14 +625,10 @@ mod tests {
         let mut h = harness();
         h.stage.poc_bridge = Some(poc_bridge::tests::bridge_at(111));
         let anchor = poc_bridge::tests::anchor_au();
-        let _ = h.stage.submit(&WireFrame {
-            loss: true,
-            ..frame(112, None, false, false)
-        });
+        let _ = h.stage.submit(&frame(112, None, false, true));
         let result = h.stage.submit(&WireFrame {
             data: &anchor,
-            reanchor: true,
-            ..frame(120, None, false, false)
+            ..frame(120, None, true, false)
         });
         assert!(matches!(result, SinkResult::Presented { .. }));
         let fed = h.fed.lock().expect("fed");
@@ -660,26 +656,15 @@ mod tests {
         assert_eq!(none.backlog_depth(), None, "no queue is not an empty queue");
     }
 
-    /// A loss hold lifts on a reanchor alone. Its frames never reach NDL, so an intra-refresh
-    /// wave cannot heal the picture NDL would resume on; an IDR or an RFI anchor predicts only
-    /// from pictures NDL still holds. The gap's RFI goes first; a keyframe is asked only once the
-    /// throttle runs out with no anchor.
+    /// A lost frame withholds every AU behind it until the host's anchor: none of them reaches
+    /// NDL, and none asks for a keyframe. Core asks, from the gap it was told of.
     #[test]
-    fn a_loss_hold_lifts_on_a_reanchor_alone() {
+    fn a_loss_withholds_until_the_anchor() {
         let mut s = stage(None);
-        assert!(matches!(s.submit(&frame(1, None, false, true)), SinkResult::Held));
-        s.recovery.clear_keyframe_throttle();
-        assert!(matches!(
-            s.submit(&frame(2, None, false, false)),
-            SinkResult::NeedKeyframe
-        ));
-        for index in 2..40 {
+        for index in 1..40 {
             assert!(
-                !matches!(
-                    s.submit(&frame(index, None, false, false)),
-                    SinkResult::Presented { .. }
-                ),
-                "frame {index} reached NDL during the hold"
+                matches!(s.submit(&frame(index, None, false, index == 1)), SinkResult::Held),
+                "frame {index} reached NDL or asked for a keyframe"
             );
         }
         assert!(s.holding());
@@ -690,14 +675,59 @@ mod tests {
         assert!(!s.holding());
     }
 
+    /// A refresh wave ends the hold at its start, and NDL takes every frame of it: the wave
+    /// overwrites the damage only on a decoder that decoded the whole sweep.
+    #[test]
+    fn a_refresh_wave_ends_the_hold_at_its_start() {
+        let mut s = stage(None);
+        assert!(matches!(s.submit(&frame(1, None, false, true)), SinkResult::Held));
+        assert!(matches!(s.submit(&frame(2, None, false, false)), SinkResult::Held));
+        let start = WireFrame {
+            flags: USER_FLAG_RECOVERY_POINT,
+            ..frame(3, None, false, false)
+        };
+        assert!(matches!(s.submit(&start), SinkResult::Presented { .. }));
+        assert!(!s.holding());
+        for index in 4..20 {
+            assert!(
+                matches!(
+                    s.submit(&frame(index, None, false, false)),
+                    SinkResult::Presented { .. }
+                ),
+                "frame {index} of the wave was withheld"
+            );
+        }
+    }
+
+    /// A decoder no wave heals stays withheld through one and asks for the keyframe instead.
+    #[test]
+    fn a_strict_decoder_asks_for_a_keyframe_at_a_wave() {
+        let mut s = stage(None);
+        s.recovery = Recovery::new(Arc::new(StreamStats::default()), DecoderClass::Strict);
+        assert!(matches!(s.submit(&frame(1, None, false, true)), SinkResult::Held));
+        let start = WireFrame {
+            flags: USER_FLAG_RECOVERY_POINT,
+            ..frame(2, None, false, false)
+        };
+        assert!(matches!(s.submit(&start), SinkResult::NeedKeyframe));
+        assert!(matches!(
+            s.submit(&frame(3, None, false, false)),
+            SinkResult::NeedKeyframe
+        ));
+        let idr = WireFrame {
+            flags: u32::from(FLAG_SOF),
+            ..frame(4, None, false, false)
+        };
+        assert!(matches!(s.submit(&idr), SinkResult::Presented { .. }));
+        assert!(!s.holding());
+    }
+
     /// Resuming keyframe is fed whole across its pieces without re-arming the hold.
     #[test]
     fn the_resume_keyframe_keeps_its_au_open() {
         let mut s = stage(None);
         assert!(matches!(s.submit(&frame(1, None, false, true)), SinkResult::Held));
         assert!(s.holding());
-        // Throttle expired by host keyframe arrival.
-        s.recovery.clear_keyframe_throttle();
         let before = s.frames();
         assert!(matches!(
             s.submit(&frame(2, Some((true, false, 0)), true, false)),
@@ -716,9 +746,8 @@ mod tests {
         assert!(!s.holding(), "the next AU must not read the resumed one as lost");
     }
 
-    /// A real decode error freezes the picture even inside the keyframe throttle: the resume
-    /// keyframe lands within the window of the hold's own request, and the P-frames after a
-    /// refused one must not reach a decoder that never got their reference.
+    /// A refused resume frame is lost to the decoder: the hold stands, a keyframe is asked for,
+    /// and the P-frames behind it stay off a decoder that never got their reference.
     #[test]
     fn a_refused_resume_frame_rearms_the_hold() {
         let broken = Arc::new(AtomicBool::new(false));
@@ -728,10 +757,10 @@ mod tests {
         });
         assert!(matches!(s.submit(&frame(1, None, false, true)), SinkResult::Held));
         broken.store(true, Ordering::Relaxed);
-        assert!(
-            matches!(s.submit(&frame(2, None, true, false)), SinkResult::Held),
-            "the request slot is still the hold's"
-        );
+        assert!(matches!(
+            s.submit(&frame(2, None, true, false)),
+            SinkResult::NeedKeyframe
+        ));
         assert!(s.holding(), "a refused resume frame re-arms the hold");
         broken.store(false, Ordering::Relaxed);
         assert!(
@@ -765,7 +794,10 @@ mod tests {
             r.submit(&frame(1, None, false, false)),
             SinkResult::NeedKeyframe
         ));
-        assert!(matches!(r.submit(&frame(2, None, false, false)), SinkResult::Held));
+        assert!(matches!(
+            r.submit(&frame(2, None, false, false)),
+            SinkResult::NeedKeyframe
+        ));
         assert_eq!(r.frames(), 0, "refused twice");
     }
 
@@ -871,8 +903,8 @@ mod tests {
             pts_ns: 0,
             index: 6,
             part: None,
-            reanchor: true,
-            loss: false,
+            flags: USER_FLAG_RECOVERY_ANCHOR,
+            gap: 0,
         });
         let stamps = h.distinct_stamps();
         assert!(
