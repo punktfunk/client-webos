@@ -363,6 +363,7 @@ impl Service {
             clipboard_sync: false,
             // The shell offers no keep-address row on webOS; see `ConsoleCmd::SetKeepAddress`.
             keep_addr: false,
+            addrs: h.addr_rows(),
             // No launch history on the record: ordering by name rather than a recency it lacks.
             last_used: None,
             os: advert
@@ -467,6 +468,11 @@ impl Service {
             } => self.host_action(addr, mgmt, &fp_hex, host_name, action_id, label),
             ConsoleCmd::SaveHost { name, addr, port } => self.save_host(name, addr, port),
             ConsoleCmd::UpdateHost { key, name, addr, port } => self.update_host(&key, name, addr, port),
+            ConsoleCmd::AddHostAddress { key, addr, port } => self.edit_addresses(&key, |h| h.give_addr(&addr, port)),
+            ConsoleCmd::RemoveHostAddress { key, addr, port } => {
+                self.edit_addresses(&key, |h| h.remove_addr(&addr, port))
+            }
+            ConsoleCmd::UseHostAddress { key, addr, port } => self.edit_addresses(&key, |h| h.move_to(&addr, port)),
             ConsoleCmd::ForgetHost { key } => self.forget_host(&key),
             ConsoleCmd::Wake { key, then_connect, req } => self.start_wake(&key, then_connect, req),
             // The shell closed the card as it sent this; clearing the slot here would close the
@@ -962,6 +968,19 @@ impl Service {
                 .with(|s| crate::services::art::reconcile_host_caches(&s.known_hosts));
         } else {
             tracing::warn!("console: edit for an unknown host ({key}) — ignoring");
+        }
+    }
+
+    /// One edit of a saved host's Addresses list, by `f`, which says whether the record changed.
+    fn edit_addresses(&mut self, key: &str, f: impl FnOnce(&mut KnownHost) -> bool) {
+        let edited = self
+            .store
+            .edit(|state| shared::find_known(&state.known_hosts, key).is_some_and(|i| f(&mut state.known_hosts[i])));
+        if edited {
+            // The host may answer at another address now, and its covers are keyed by it.
+            self.last_sweep = None;
+            self.store
+                .with(|s| crate::services::art::reconcile_host_caches(&s.known_hosts));
         }
     }
 
@@ -1569,6 +1588,7 @@ fn discovered_row(d: &DiscoveredHost) -> HostRow {
         auto_wake_off: false,
         clipboard_sync: false,
         keep_addr: false,
+        addrs: Vec::new(),
         last_used: None,
         os: d.os.clone(),
         // Unpaired: there is nothing it would let this TV do to it.
