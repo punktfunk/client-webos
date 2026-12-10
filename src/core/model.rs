@@ -134,9 +134,11 @@ pub fn resolve_known(hosts: &[KnownHost], fp_hex: &str, addr: &str, port: u16) -
 
 /// Upserts the record [`resolve_known`] names for `new`, or appends it. A merge keeps the record
 /// and moves only what a pairing learns: the address, both pins, and a management port, MACs or
-/// OS chain `new` carries. A paired `new` replaces the ML-DSA-87 pin, `None` included: a pairing
-/// starts it over. A name lands only on a record still named after its address. The id,
-/// bindings, pins, host profile and power behaviour stay: only their own screens change them.
+/// OS chain `new` carries. The record keeps the address it leaves (`prev_addrs`), and a card
+/// saved by address alone at the pairing address folds into the paired record. A paired `new`
+/// replaces the ML-DSA-87 pin, `None` included: a pairing starts it over. A name lands only on
+/// a record still named after its address. The id, bindings, pins, host profile and power
+/// behaviour stay: only their own screens change them.
 ///
 /// Returns the inserted record when it was genuinely new, `None` for a merge.
 pub fn upsert_known_host(hosts: &mut Vec<KnownHost>, new: KnownHost) -> Option<&mut KnownHost> {
@@ -148,8 +150,7 @@ pub fn upsert_known_host(hosts: &mut Vec<KnownHost>, new: KnownHost) -> Option<&
     if h.name.is_empty() || h.name == h.addr {
         h.name.clone_from(&new.name);
     }
-    h.addr.clone_from(&new.addr);
-    h.port = new.port;
+    h.move_to(&new.addr, new.port);
     if new.is_paired() {
         h.fp_hex.clone_from(&new.fp_hex);
         h.paired = true;
@@ -164,7 +165,47 @@ pub fn upsert_known_host(hosts: &mut Vec<KnownHost>, new: KnownHost) -> Option<&
     if !new.os.is_empty() {
         h.os.clone_from(&new.os);
     }
+    if new.is_paired() {
+        with_shared(hosts, (new.wol_auto, new.exit_action), |known| {
+            known.fold_placeholders(&new.fp_hex, &new.addr, new.port)
+        });
+    }
     None
+}
+
+/// Runs `f` on the shared records of `hosts`, the list every punktfunk client stores, and
+/// wraps what `f` leaves. `wol_auto` and the exit action stay with their record, by id. A
+/// record `f` made takes `fresh`, and one `f` folded into another is gone.
+pub fn with_shared<R>(
+    hosts: &mut Vec<KnownHost>,
+    fresh: (bool, ExitAction),
+    f: impl FnOnce(&mut pf_client_core::trust::KnownHosts) -> R,
+) -> R {
+    for h in hosts.iter_mut().filter(|h| h.id.is_none()) {
+        h.id = Some(pf_client_core::presets::new_record_uuid());
+    }
+    let console: std::collections::HashMap<String, (bool, ExitAction)> = hosts
+        .iter()
+        .filter_map(|h| Some((h.id.clone()?, (h.wol_auto, h.exit_action))))
+        .collect();
+    let mut shared = pf_client_core::trust::KnownHosts {
+        hosts: hosts.drain(..).map(|h| h.shared).collect(),
+    };
+    let out = f(&mut shared);
+    hosts.extend(shared.hosts.into_iter().map(|shared| {
+        let (wol_auto, exit_action) = shared
+            .id
+            .as_ref()
+            .and_then(|id| console.get(id))
+            .copied()
+            .unwrap_or(fresh);
+        KnownHost {
+            shared,
+            wol_auto,
+            exit_action,
+        }
+    }));
+    out
 }
 
 /// Codec preference selectable in Settings — a *preference*, not a demand. The host
@@ -713,7 +754,19 @@ mod tests {
             ("10.0.0.9", "windows")
         );
         assert_eq!(hosts[0].game_profile("doom"), Some("p1"));
+        assert_eq!(hosts[0].prev_addrs, ["10.0.0.2"], "it keeps the address it left");
         assert_eq!(resolve_known(&hosts, &"22".repeat(32), "10.0.0.2", 47_989), Some(1));
+
+        // Typed at a third address, then paired there: the typed card folds into the host.
+        let mut typed = KnownHost::default();
+        (typed.addr, typed.port, typed.wol_auto) = ("100.64.0.7".into(), 47_989, true);
+        hosts.push(typed);
+        let mut again = paired("ignored", 0x11);
+        again.addr = "100.64.0.7".into();
+        assert!(upsert_known_host(&mut hosts, again).is_none());
+        assert_eq!(hosts.len(), 2, "the typed card is gone");
+        assert_eq!(hosts[0].addr, "100.64.0.7");
+        assert!(hosts[0].is_added("100.64.0.7", 47_989));
         assert_eq!(resolve_known(&hosts, &"33".repeat(32), "10.0.0.2", 47_989), None);
     }
 
