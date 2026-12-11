@@ -1373,8 +1373,9 @@ impl Service {
                         );
                     }
                     Err(e) => {
-                        tracing::warn!("console: speed test on {host_name} failed: {e}");
-                        console.advance_speed(&key, SpeedPhase::Failed(crate::core::errors::friendly(&e)));
+                        tracing::warn!("console: speed test on {host_name} failed: {e:#}");
+                        let why = crate::core::errors::friendly(&e, pf_l10n::client::speedtest_start_failed());
+                        console.advance_speed(&key, SpeedPhase::Failed(why));
                     }
                 }
             })

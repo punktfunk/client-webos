@@ -29,7 +29,7 @@ impl std::fmt::Display for NotReady {
 impl std::error::Error for NotReady {}
 
 /// Load refused: the TV's app sandbox hides the decoder's device from this app. The TV's owner
-/// can fix that, so `core::errors::friendly` gives it its own sentence.
+/// can fix that, so `core::errors::connect_notice` gives it its own sentence.
 #[derive(Debug)]
 pub struct DecoderBlocked {
     /// SoC/board codename, for the log.

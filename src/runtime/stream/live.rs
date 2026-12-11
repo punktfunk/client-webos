@@ -390,7 +390,7 @@ impl Stream {
                 self.release_all(cx);
             } else {
                 for slot in cx.pads.iter_mut() {
-                    slot.dial.closed();
+                    slot.dial.closed(slot.held_bits());
                     // A dial the dialog cancelled hands the pad to the dialog, not the
                     // host: the dialog's own close re-sends them.
                     if !self.disconnect.is_open() {
@@ -566,10 +566,9 @@ impl Stream {
         }
         // The dialog swallows every pad event while it is up, so it takes the pads the way
         // the dial does: whatever the host holds is released on the way in. On the way out
-        // each pad's bookkeeping starts over, since presses and releases made inside the dialog
-        // never reached it (a release the host already had is harmless; a stale "held" bit
-        // would swallow the next real release), and the sticks are re-sent because SDL reports
-        // only changes.
+        // each pad's bookkeeping starts over, since presses, releases and stick moves made
+        // inside the dialog never reached it (a release the host already had is harmless), and
+        // the sticks are re-sent because SDL reports only changes.
         let dialog_open = self.disconnect.is_open();
         if dialog_open != self.dialog_was_open {
             self.dialog_was_open = dialog_open;

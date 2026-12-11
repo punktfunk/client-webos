@@ -52,6 +52,16 @@ impl Slot {
         unsafe { self.pad.has_rumble_triggers() }
     }
 
+    /// The wire bits of the buttons physically down on this pad now, as SDL reads them.
+    pub(super) fn held_bits(&self) -> u32 {
+        use sdl3_sys::gamepad::{SDL_GamepadButton, SDL_GAMEPAD_BUTTON_COUNT};
+        (0..SDL_GAMEPAD_BUTTON_COUNT.0)
+            .filter_map(|i| sdl3::gamepad::Button::from_ll(SDL_GamepadButton(i)))
+            .filter(|&button| self.pad.button(button))
+            .filter_map(gamepad::button_bit)
+            .fold(0, |held, bit| held | bit)
+    }
+
     /// The kind the host should build this pad as. An explicit setting emulates that pad on every
     /// slot; `Automatic` mirrors the pad, and an unrecognized one takes the host's own default so
     /// a pad joining next to a `DualSense` is not built as another one.

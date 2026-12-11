@@ -1,5 +1,5 @@
 pub use pf_console_app::core::caps;
-pub mod dial;
+pub use pf_console_app::core::dial;
 pub mod errors;
 pub use pf_console_app::core::input;
 pub mod media;

@@ -201,7 +201,7 @@ impl App {
                 Err(e) => {
                     // Return to the menu with the reason on screen instead of `?`-ing the app down.
                     tracing::error!("session connect failed: {e:#}");
-                    self.menu_notice = Some(pf_l10n::client::dial_connect_failed(crate::core::errors::friendly(&e)));
+                    self.menu_notice = Some(crate::core::errors::connect_notice(&e));
                     return Ok(StreamOutcome::ReturnToMenu);
                 }
             };
