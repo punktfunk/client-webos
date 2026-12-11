@@ -15,8 +15,7 @@ pub mod switch_pro;
 /// back to `CARGO_PKG_VERSION` rather than showing an empty marker.
 ///
 /// One definition, because it names two user-visible things: the shell's version line and
-/// the log file (see `logger::sink::log_file_path`, which also has to match older names when
-/// it prunes).
+/// the log file (`pf_console_app::logger::LogFiles`, whose pruning also matches older names).
 pub const VERSION: &str = match option_env!("PKG_VERSION") {
     Some(v) => v,
     None => env!("CARGO_PKG_VERSION"),

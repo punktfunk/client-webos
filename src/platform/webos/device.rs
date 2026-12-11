@@ -110,7 +110,7 @@ fn system_info() -> &'static str {
 pub fn sdk_version() -> Option<(u32, u32)> {
     static SDK_VERSION: OnceLock<Option<(u32, u32)>> = OnceLock::new();
     *SDK_VERSION.get_or_init(|| {
-        if let Some(over) = crate::logger::webos_sdk_override() {
+        if let Some(over) = crate::logger::launch_param("webos_sdk") {
             if let Some(v) = parse_sdk_version(over) {
                 tracing::info!("webOS SDK version overridden at launch: {over}");
                 return Some(v);

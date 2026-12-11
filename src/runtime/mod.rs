@@ -321,7 +321,12 @@ pub fn run() -> Result<()> {
     // video-pump thread) on a slow disk or a dev machine not draining its
     // telemetry listener fast enough.
     let app_dir = crate::services::tv_store::home();
-    let _guard = crate::logger::init_subscriber(&app_dir).context("init logger")?;
+    let files = crate::logger::LogFiles {
+        dir: app_dir.clone(),
+        app: "punktfunk-webos",
+        version: crate::core::VERSION,
+    };
+    let _guard = crate::logger::init_subscriber(files, &[], None).context("init logger")?;
     tracing::info!("punktfunk-webos starting");
     disable_core_dumps(&app_dir);
     // Logged before anything else can fail: a report from a model neither developer
