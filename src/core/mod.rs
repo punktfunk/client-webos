@@ -1,10 +1,10 @@
 pub mod caps;
 pub mod dial;
 pub mod errors;
-pub mod input;
+pub use pf_console_app::core::input;
 pub mod media;
 pub mod model;
-pub mod perf;
+pub use pf_console_app::core::perf;
 pub mod pq;
 pub mod settings;
 pub mod switch_pro;
