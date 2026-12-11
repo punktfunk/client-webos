@@ -15,7 +15,7 @@ use crate::core::media::{AudioPlane, AudioSink, VideoSink};
 use crate::core::model::AudioRoutePref;
 use crate::platform::webos::device::{self, NdlGeneration};
 use crate::platform::webos::ndl::v1::NdlV1Video;
-use crate::platform::webos::ndl::{join_thread, NdlCodec, NdlVideo};
+use crate::platform::webos::ndl::{join_thread, NdlCodec, NdlSink, NdlVideo};
 use crate::session::audio::AudioStage;
 use crate::session::connect::ConnectParams;
 use crate::session::pump::{spawn_audio_feed, video_pump};
@@ -205,7 +205,7 @@ fn load_player(client: &NativeClient, params: &MediaParams) -> Result<(Box<dyn V
     let app_id = crate::platform::webos::ndl::app_id();
     let (width, height) = (resolved_mode.width as i32, resolved_mode.height as i32);
     let player: Box<dyn VideoSink> = match device::ndl_generation() {
-        NdlGeneration::V2 => Box::new(Arc::new(
+        NdlGeneration::V2 => Box::new(NdlSink(Arc::new(
             // V2 loads ask for a plane to enable NDL pacing (docs/NOTES.md).
             NdlVideo::load(
                 &app_id,
@@ -221,7 +221,7 @@ fn load_player(client: &NativeClient, params: &MediaParams) -> Result<(Box<dyn V
                 },
             )
             .context("NDL load")?,
-        )),
+        ))),
         NdlGeneration::V1 => Box::new(NdlV1Video::load(&app_id, width, height, codec).context("NDL v1 load")?),
     };
     tracing::info!(
@@ -279,9 +279,8 @@ fn spawn_video_thread(
     route: AudioRoutePref,
 ) -> Result<std::thread::JoinHandle<()>> {
     let codec = client.video_format().codec;
-    // NDL shows every picture it decodes, so a refresh wave's sweep would be on glass. The host
-    // answers a loss it cannot anchor with a keyframe instead. Said for each load.
-    client.set_wave_heals(false);
+    // Said for each load: on `false` the host answers a loss it cannot anchor with a keyframe.
+    client.set_wave_heals(player.caps().wave_heals);
     let cfg = SinkConfig {
         stream_hz: client.mode().refresh_hz,
         report_decode_latency: client.wants_decode_latency(),

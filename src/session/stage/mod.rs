@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use pf_client_core::trust::PresentPriority;
 use punktfunk_core::quic;
 
-use crate::core::media::{AudioPlane, VideoSink, VideoSinkCaps};
+use crate::core::media::{AudioPlane, FeedFlags, VideoSink, VideoSinkCaps};
 use crate::session::timeline::{ms, CadenceTrace, Pacing, PacingHealth};
 use crate::session::StreamStats;
 
@@ -352,13 +352,16 @@ impl VideoStage {
         let base_ns = self.au_stamp_ns(pts_ns, flags.partial);
         for (i, bridge) in bridges.iter().enumerate() {
             let lead = (bridges.len() - i) as u64 * BRIDGE_LEAD_NS;
-            if let Err(e) = self.sink.feed(bridge, base_ns.saturating_sub(lead)) {
+            if let Err(e) = self
+                .sink
+                .feed(bridge, base_ns.saturating_sub(lead), FeedFlags::default())
+            {
                 tracing::warn!("POC bridge refused (frame {}): {e:#}", flags.index);
                 break;
             }
         }
         let started = self.timing.begin();
-        let play_result = self.sink.feed(au, base_ns);
+        let play_result = self.sink.feed(au, base_ns, FeedFlags::default());
         if let Some(slow) = self.timing.end(started) {
             tracing::warn!(
                 "NDL slow: {:.1}ms (frame {}, pts {:.2}ms)",
@@ -488,11 +491,10 @@ mod tests {
             VideoSinkCaps {
                 pts: true,
                 partial_au: true,
-                flush: false,
-                holds_pts: false,
+                ..VideoSinkCaps::FEED_ONLY
             }
         }
-        fn feed(&self, _au: &[u8], _pts_ns: u64) -> anyhow::Result<()> {
+        fn feed(&self, _au: &[u8], _pts_ns: u64, _flags: FeedFlags) -> anyhow::Result<()> {
             if self.refuse {
                 return Err(NotReady.into());
             }
@@ -585,8 +587,8 @@ mod tests {
         fn caps(&self) -> VideoSinkCaps {
             self.inner.caps()
         }
-        fn feed(&self, au: &[u8], pts_ns: u64) -> anyhow::Result<()> {
-            self.inner.feed(au, pts_ns)?;
+        fn feed(&self, au: &[u8], pts_ns: u64, flags: FeedFlags) -> anyhow::Result<()> {
+            self.inner.feed(au, pts_ns, flags)?;
             self.recorder.lock().expect("fed").push(pts_ns);
             Ok(())
         }

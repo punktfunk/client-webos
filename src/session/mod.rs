@@ -12,8 +12,8 @@
 //!
 //! The module is split by phase: `connect` runs the handshake, `pipeline` builds the decode path
 //! it settled on, `pump` keeps it fed, and `probe` holds the speed test's handshake-only
-//! connection. `stage`, `timeline` and `stats` are the shared pieces underneath;
-//! the bounded teardown join is `services::join`, shared with the platform layer.
+//! connection. `stage` and `timeline` are the shared pieces underneath, and the overlay's
+//! counters are `pf_console_app`'s `StreamStats`; the bounded teardown join is `services::join`.
 //!
 //! Nothing here touches SDL: the pad-feedback drain, which does, lives with the loop that owns
 //! the SDL objects (`runtime::session_ext`).
@@ -24,9 +24,8 @@ mod pipeline;
 pub mod probe;
 mod pump;
 mod stage;
-mod stats;
 mod timeline;
 
 pub use connect::{connect, ConnectAttempt, ConnectParams, Connected};
+pub use pf_console_app::session::StreamStats;
 pub use pump::{join_audio_feed, spawn_audio_feed};
-pub use stats::StreamStats;

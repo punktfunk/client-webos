@@ -6,12 +6,14 @@
 //! [`plane`] holds the audio pace reference.
 
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
-use crate::core::media::{AudioPlane, MediaClock, VideoSink, VideoSinkCaps};
+use punktfunk_core::reanchor::DecoderClass;
+
+use crate::core::media::{AudioPlane, FeedFlags, MediaClock, VideoSink, VideoSinkCaps};
 
 use super::{arm_load, ffi, lock_ffi, mark_frame_fed_logged, LOAD_COMPLETED};
 
@@ -195,32 +197,41 @@ impl MediaClock for NdlVideo {
     }
 }
 
-/// For `Arc`, not `NdlVideo`: audio plane shares video handle (NDL has no per-plane context).
-/// Plane threads must keep load alive; process-global Drop unload can't run during FFI calls.
-impl VideoSink for std::sync::Arc<NdlVideo> {
+/// The stream's decoder: a load behind the `Arc` its audio plane shares (NDL has no per-plane
+/// context). Plane threads hold the load alive; the process-global unload in `Drop` can't run
+/// during their FFI calls.
+pub struct NdlSink(pub Arc<NdlVideo>);
+
+impl VideoSink for NdlSink {
     fn name(&self) -> &'static str {
         "NDL v2"
     }
 
+    /// NDL paces the picture on its audio plane and shows every picture it decodes, so it takes
+    /// no refresh wave. AV1 holds each frame to its stamp.
     fn caps(&self) -> VideoSinkCaps {
         VideoSinkCaps {
             pts: true,
             partial_au: false,
             flush: true,
-            holds_pts: self.av1,
+            intra_only: false,
+            holds_pts: self.0.av1,
+            plane_paced: true,
+            decoder_class: DecoderClass::Strict,
+            wave_heals: false,
         }
     }
 
-    fn feed(&self, au: &[u8], pts_ns: u64) -> Result<()> {
-        self.play(au, pts_ns)
+    fn feed(&self, au: &[u8], pts_ns: u64, _flags: FeedFlags) -> Result<()> {
+        self.0.play(au, pts_ns)
     }
 
     fn flush(&self) -> Result<()> {
-        NdlVideo::flush(self)
+        self.0.flush()
     }
 
     fn queue_depth(&self) -> Option<u32> {
-        self.render_buffer_length().and_then(|d| u32::try_from(d).ok())
+        self.0.render_buffer_length().and_then(|d| u32::try_from(d).ok())
     }
 
     fn set_color(
@@ -228,23 +239,24 @@ impl VideoSink for std::sync::Arc<NdlVideo> {
         meta: Option<&punktfunk_core::quic::HdrMeta>,
         color: punktfunk_core::quic::ColorInfo,
     ) -> Result<()> {
-        self.set_color_info(meta, color)
+        self.0.set_color_info(meta, color)
     }
 
     fn clock(&self) -> Option<&dyn MediaClock> {
-        Some(self.as_ref())
+        Some(self.0.as_ref())
     }
 
-    fn audio_plane(&self) -> Option<std::sync::Arc<dyn AudioPlane>> {
-        self.has_audio_plane()
-            .then(|| Self::clone(self) as std::sync::Arc<dyn AudioPlane>)
+    fn audio_plane(&self) -> Option<Arc<dyn AudioPlane>> {
+        self.0
+            .has_audio_plane()
+            .then(|| Arc::clone(&self.0) as Arc<dyn AudioPlane>)
     }
 
     /// The named fatal state, or a pipeline that has taken nothing for [`DEAD_AFTER_REFUSED`]:
     /// a reclaimed plane can refuse every frame without ever reporting a state anyone can name,
     /// and the session must end rather than sit on a picture that cannot come back.
     fn is_dead(&self) -> bool {
-        let refused = self.refused.span();
+        let refused = self.0.refused.span();
         if refused > DEAD_AFTER_REFUSED {
             tracing::error!("NDL refused every frame for {refused:?} — the pipeline is gone");
             return true;

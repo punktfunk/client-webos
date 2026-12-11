@@ -29,7 +29,7 @@ use std::time::Instant;
 
 use anyhow::{bail, Result};
 
-use crate::core::media::{VideoSink, VideoSinkCaps};
+use crate::core::media::{FeedFlags, VideoSink, VideoSinkCaps};
 
 use super::{
     arm_load, ensure_init, ensure_media_role, ensure_not_poisoned, ffi, lock_ffi, mark_frame_fed_logged, NdlCodec,
@@ -134,7 +134,7 @@ impl VideoSink for NdlV1Video {
 
     /// No PTS: v1 presents frames as they are fed (see the module docs), so the caller's
     /// timestamp has nowhere to go.
-    fn feed(&self, au: &[u8], _pts_ns: u64) -> Result<()> {
+    fn feed(&self, au: &[u8], _pts_ns: u64, _flags: FeedFlags) -> Result<()> {
         let frame = self.frames_fed.fetch_add(1, Ordering::Relaxed);
         let _ffi = lock_ffi();
         self.fns.video_play(au, frame)?;
