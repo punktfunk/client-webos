@@ -52,7 +52,7 @@ impl<In: Transport> Connector<In> for PinnedTlsConnector {
         let conn = rustls::ClientConnection::new(self.config.clone(), name.to_owned())?;
         let stream = rustls::StreamOwned {
             conn,
-            sock: TransportAdapter::new(transport.boxed()),
+            sock: TransportAdapter::new(transport.boxed(), details.current_time.clone()),
         };
         let buffers = LazyBuffers::new(details.config.input_buffer_size(), details.config.output_buffer_size());
         Ok(Some(Either::B(PinnedTlsTransport { buffers, stream })))
