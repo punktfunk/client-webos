@@ -26,21 +26,20 @@ use punktfunk_core::client::{NativeClient, PairedHost, PqPin};
 
 use crate::core::model::{with_shared, GameEntry, KnownHost};
 use crate::services::discovery::{DiscoveredHost, Discovery};
-use crate::services::library::{self, GamesLoaded, LibraryError, ScreensAnswer, DEFAULT_MGMT_PORT};
+use crate::services::library::{self, GamesLoaded, LibraryError, DEFAULT_MGMT_PORT};
 use crate::services::logs::{upload_to_host, HostTarget};
 use crate::services::power::{self, PowerRights};
 use crate::services::store::console::ConsoleStore;
 use crate::services::store::{self, shared, ExitAction};
-use crate::services::{budget, profiles, tv_store, wol};
+use crate::services::{budget, profiles, screens, tv_store, wol};
 
 /// How often every row is re-probed for its presence pip. Ten seconds is the desktop's
 /// cadence; this `SoC` probes sequentially on one thread rather than in parallel, so the sweep
 /// itself is the slow part, not the interval.
 const SWEEP_EVERY: Duration = Duration::from_secs(10);
 
-/// The floor between two asks of one host's screens. `in_use_by` moves as other devices start
-/// and end streams; each ask is a TLS handshake, so this is the rate limit, as on the desktop.
-const SCREENS_EVERY: Duration = Duration::from_secs(20);
+/// One host's screens answer, keyed by its name's hex.
+type ScreensAnswer = (String, Option<Targets>);
 
 /// How often [`Service::tick`] does its work. The desktop's service loop runs at this cadence on
 /// its own thread; here it shares the render loop, and rebuilding the rows means cloning the
@@ -134,8 +133,8 @@ pub(crate) struct Service {
     last_tick: Option<Instant>,
     rows_revision: Option<u64>,
     rows_dirty: bool,
-    /// The library fetch in flight and the `FetchLibrary` it answers.
-    games: Option<(RequestKey, Receiver<GamesLoaded>)>,
+    /// The library fetch in flight, the `FetchLibrary` it answers and the host's name.
+    games: Option<(RequestKey, [u8; 32], Receiver<GamesLoaded>)>,
     /// Covers as they arrive, encoded — see [`spawn_art`].
     art: Option<ArtReceiver>,
     /// Every ceremony still running: a second one must not orphan the first one's answer.
@@ -734,15 +733,19 @@ impl Service {
             return;
         };
         // A host card opening: its screens too, when due.
-        let screens = self.screens_due(fp_hex).then(|| self.screens_tx.clone());
-        let rx = library::load_games_async(addr.to_string(), port, mgmt, name, certs, budget::REQUEST, screens);
-        self.games = Some((req, rx));
+        let screens = self
+            .screens_due(fp_hex)
+            .then(|| (fp_hex.to_string(), self.screens_tx.clone()));
+        let rx = load_games_async(addr.to_string(), port, mgmt, certs, screens);
+        self.games = Some((req, name, rx));
     }
 
     fn drain_games(&mut self) {
-        let Some((_, rx)) = &self.games else { return };
+        let Some((_, _, rx)) = &self.games else { return };
         let Ok(loaded) = rx.try_recv() else { return };
-        let Some((req, _)) = self.games.take() else { return };
+        let Some((req, name, _)) = self.games.take() else {
+            return;
+        };
         let games = match loaded.result {
             Ok(games) => games,
             Err(e) => {
@@ -765,18 +768,16 @@ impl Service {
                 return;
             }
         };
-        self.note_reachable(Some(loaded.name), &loaded.host, loaded.port, true);
+        self.note_reachable(Some(name), &loaded.host, loaded.port, true);
         self.handles.library.set_games(&req, to_model(&games));
         self.handles.library.set_stale(Stale::No);
-        let Some((identity, pin)) = self.mgmt_certs(&shared::hex(loaded.name)) else {
-            return;
-        };
+        // The covers go out on the certificates the list came on.
         self.art = Some(spawn_art(
             loaded.host,
             loaded.mgmt_port,
             loaded.port,
-            identity,
-            Some(pin),
+            loaded.identity,
+            loaded.fingerprint,
             games,
         ));
     }
@@ -1074,7 +1075,7 @@ impl Service {
                         .map(|name| store::mgmt_certs(&identity, Some(name), t.pq));
                     let rights = certs.and_then(|(id, pin)| power::probe_rights(at, t.mgmt, id, pin).ok());
                     if let Some((id, pin)) = certs.filter(|_| t.screens) {
-                        let answer = library::fetch_targets(at, t.mgmt, id, pin);
+                        let answer = screens::fetch(at, t.mgmt, id, pin);
                         let _ = screens.send((t.key.clone(), answer));
                     }
                     if tx
@@ -1136,9 +1137,12 @@ impl Service {
         }
     }
 
-    /// Whether one host's screens are due an ask ([`SCREENS_EVERY`]), marking them asked if so.
+    /// Whether one host's screens are due an ask ([`screens::REFRESH_FLOOR`]), marking them asked if so.
     fn screens_due(&mut self, key: &str) -> bool {
-        let due = self.screens_asked.get(key).is_none_or(|t| t.elapsed() >= SCREENS_EVERY);
+        let due = self
+            .screens_asked
+            .get(key)
+            .is_none_or(|t| t.elapsed() >= screens::REFRESH_FLOOR);
         if due {
             self.screens_asked.insert(key.to_string(), Instant::now());
         }
@@ -1179,12 +1183,12 @@ impl Service {
         std::thread::Builder::new()
             .name("punktfunk-webos-console-screen".into())
             .spawn(move || {
-                if let Err(why) = library::put_pick(&addr, mgmt, &device, &identity, Some(pin), &pick) {
+                if let Err(why) = screens::put_pick(&addr, mgmt, &device, &identity, Some(pin), &pick) {
                     tracing::warn!("console: screen pick {pick:?} refused: {why}");
                     console.set_notice(pf_l10n::client::hostcard_action_failed(&label, why));
                 }
                 // A miss here keeps the rows up: the pick may still have landed.
-                if let Some(rows) = library::fetch_targets(&addr, mgmt, &identity, Some(pin)) {
+                if let Some(rows) = screens::fetch(&addr, mgmt, &identity, Some(pin)) {
                     let _ = screens.send((key, Some(rows)));
                 }
             })
@@ -1472,6 +1476,39 @@ fn spawn_wake(
             }
         })
         .ok();
+}
+
+/// The host's library on a worker, then, with `screens`, its screens on the same thread, sent
+/// under the host's key, so the two handshakes run one after the other. Dropping the receiver
+/// cancels the answer.
+fn load_games_async(
+    host: String,
+    port: u16,
+    mgmt_port: u16,
+    (identity, pin): ((String, String), [u8; 32]),
+    screens: Option<(String, Sender<ScreensAnswer>)>,
+) -> Receiver<GamesLoaded> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("punktfunk-webos-library".into())
+        .spawn(move || {
+            let result = library::fetch_games(&host, mgmt_port, &identity, Some(pin), budget::REQUEST);
+            let (addr, certs) = (host.clone(), identity.clone());
+            let fingerprint = Some(pin);
+            let _ = tx.send(GamesLoaded {
+                host,
+                port,
+                mgmt_port,
+                identity,
+                fingerprint,
+                result,
+            });
+            if let Some((key, answer)) = screens {
+                let _ = answer.send((key, screens::fetch(&addr, mgmt_port, &certs, Some(pin))));
+            }
+        })
+        .expect("spawn library-fetch thread");
+    rx
 }
 
 /// Fetch every title's poster in the background and hand the shell its bytes. One agent for
