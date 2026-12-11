@@ -619,6 +619,7 @@ impl Stream {
             raise_keyboard(&mut self.text_input, cx.display, cx.window);
         }
         self.hud.note_hold(cx.connected.stats().holding.load(Ordering::Relaxed));
+        self.hud.note_launch(cx.connected.client.launch_outcome());
     }
 
     /// Pointer capture and the HID grab follow the dialog, the dial and focus. Who draws the

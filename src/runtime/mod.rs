@@ -135,7 +135,7 @@ fn stream_mode(settings: &store::Settings, native: Mode) -> Mode {
 
 /// Start the connect on its own thread. The caller joins it once `PendingConnect::is_finished`
 /// says so (the console keeps its Connecting card up meanwhile; a reconnect polls it in
-/// `stream::wait_for_dial`).
+/// `stream::wait_on`).
 fn spawn_connect(
     identity: (String, String),
     target: ConnectTarget,
