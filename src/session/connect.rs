@@ -103,15 +103,15 @@ impl Connected {
     }
 
     /// Keeps NDL decoding across the host's format changes; the stream loop calls it every tick.
-    /// Reloads on a frame in a new format, and asks the host for another codec when the decoder
-    /// dies. `false` once the decoder is gone with nothing left to ask for.
+    /// Reloads on a frame in a new format or picture size, and asks the host for another codec
+    /// when the decoder dies. `false` once the decoder is gone with nothing left to ask for.
     pub fn tend_media(&self) -> bool {
         let mut media = self.media.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(reformat) = media.pipeline.as_ref().map(MediaPipeline::take_reformat) else {
             return false;
         };
         if let Some(first) = reformat {
-            tracing::info!(format = ?first.new_format, "the host changed the stream format — reloading NDL");
+            tracing::info!(format = ?first.new_format, "the stream's format or size changed — reloading NDL");
             let old = media.pipeline.take().expect("the pipeline was just read");
             match old.rebuild(first, &media.params, &self.client, &self.stats) {
                 Ok((pipeline, route)) => {

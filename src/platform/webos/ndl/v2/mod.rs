@@ -20,9 +20,9 @@ use super::{arm_load, ffi, lock_ffi, mark_frame_fed_logged, LOAD_COMPLETED};
 mod load;
 mod plane;
 
-pub use plane::OPUS_51_LAYOUT;
 #[cfg(test)]
 pub use plane::OPUS_51_SILENCE;
+pub use plane::{silence, OPUS_51_LAYOUT};
 
 use plane::PLANE_CONFIRM_GRACE;
 

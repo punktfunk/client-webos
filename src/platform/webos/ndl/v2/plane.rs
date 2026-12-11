@@ -32,7 +32,7 @@ pub const OPUS_51_SILENCE: [u8; 15] = [
 pub const OPUS_51_LAYOUT: OpusLayout = punktfunk_core::audio::LAYOUT_51_STANDARD;
 
 /// One [`PRIME_PACKET_MS`] silent packet for a plane loaded with `channels`.
-pub(super) fn silence(channels: u8) -> &'static [u8] {
+pub fn silence(channels: u8) -> &'static [u8] {
     if channels == OPUS_51_LAYOUT.channels {
         &OPUS_51_SILENCE
     } else {
