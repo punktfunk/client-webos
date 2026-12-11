@@ -22,88 +22,29 @@ pub struct DiscoveredHost {
     pub seen: std::time::Instant,
 }
 
-/// IPv4 address and short instance name from a resolved record. IPv4 only (same as other
-/// clients).
-///
-/// The resolved set is a union of every responder's answer, so a host on a VPN or overlay
-/// network contributes addresses we may not be able to route. Ranking is
-/// `punktfunk_core::discovery`'s, shared with the desktop and Android clients: picking
-/// arbitrarily out of the set re-rolled the dial address on every re-announce.
-fn addr_and_name(info: &mdns_sd::ResolvedService) -> Option<(String, String)> {
-    let candidates: Vec<std::net::Ipv4Addr> = info.get_addresses_v4().iter().copied().collect();
-    // Advisory TXT: the host names which address its advert is for. Absent on older hosts,
-    // where the ranking's remaining rungs still settle the tie.
-    let declared = info
-        .get_properties()
-        .get_property_val_str("addr")
-        .and_then(|v| v.parse().ok());
-    let Some(addr) = punktfunk_core::discovery::pick_host_addr(&candidates, declared) else {
-        tracing::warn!("mdns: resolved {} with no IPv4 address, skipping", info.get_fullname());
+/// Turns a resolved record into a host by the consoles' advert parse
+/// (`pf_console_app::services::discovery::advert`, core's TXT rules), or `None` if it isn't
+/// usable: another protocol, or no IPv4 address.
+fn parse_discovery(info: &mdns_sd::ResolvedService) -> Option<DiscoveredHost> {
+    let props = info.get_properties();
+    let v4: Vec<std::net::Ipv4Addr> = info.get_addresses_v4().iter().copied().collect();
+    let txt = |key: &str| props.get_property_val_str(key);
+    let Some(advert) = pf_console_app::services::discovery::advert(info.get_fullname(), info.get_port(), &v4, txt)
+    else {
+        tracing::warn!(
+            "mdns: resolved {} is no host this client can dial, skipping",
+            info.get_fullname()
+        );
         return None;
     };
-    Some((
-        addr.to_string(),
-        info.get_fullname().split('.').next().unwrap_or("?").to_string(),
-    ))
-}
-
-/// Trims an advertised OS chain to something bounded and predictable: lowercase, at most five
-/// tokens of 32 characters, nothing outside [`paths::is_asset_char`]'s charset. Nothing
-/// downstream trusts a host's strings, and this one is matched against packaged mark names.
-fn sanitize_os(raw: &str) -> String {
-    raw.to_lowercase()
-        .split('/')
-        .filter_map(|token| {
-            let token: String = token
-                .chars()
-                .filter(|c| crate::services::paths::is_asset_char(*c))
-                .take(32)
-                .collect();
-            // A token of dots alone names nothing (and was once a path segment).
-            (!token.is_empty() && token.bytes().any(|b| b != b'.')).then_some(token)
-        })
-        .take(5)
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
-/// The advert's TXT fields as the record keeps them: management port, wake MACs, OS chain.
-/// Nothing here is trusted — a bad port reads as absent and the chain is bounded.
-fn txt_fields(mgmt: Option<&str>, mac: Option<&str>, os: Option<&str>) -> (Option<u16>, Vec<String>, String) {
-    (
-        mgmt.and_then(|v| v.parse().ok()),
-        mac.unwrap_or("")
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect(),
-        sanitize_os(os.unwrap_or("")),
-    )
-}
-
-/// The `fp` TXT value as canonical hex, or empty when it is not 32 bytes of hex.
-fn advertised_fp(fp: Option<&str>) -> String {
-    use crate::services::store::shared;
-    fp.and_then(shared::parse_fp).map(shared::hex).unwrap_or_default()
-}
-
-/// Turns a resolved record into a host, or `None` if it isn't usable (no IPv4).
-fn parse_discovery(info: &mdns_sd::ResolvedService) -> Option<DiscoveredHost> {
-    let (addr, name) = addr_and_name(info)?;
-    let props = info.get_properties();
-    let (mgmt_port, mac, os) = txt_fields(
-        props.get_property_val_str("mgmt"),
-        props.get_property_val_str("mac"),
-        props.get_property_val_str("os"),
-    );
     Some(DiscoveredHost {
-        name,
-        addr,
-        port: info.get_port(),
-        mgmt_port,
-        mac,
-        os,
-        fp_hex: advertised_fp(props.get_property_val_str("fp")),
+        name: advert.name,
+        addr: advert.addr,
+        port: advert.port,
+        mgmt_port: advert.mgmt_port,
+        mac: advert.mac,
+        os: advert.os,
+        fp_hex: advert.fp_hex,
         seen: std::time::Instant::now(),
     })
 }
@@ -199,39 +140,5 @@ impl Discovery {
             Err(e) => tracing::error!("mdns: re-browse({SERVICE_TYPE}) failed: {e}"),
         }
         self.last_browse = std::time::Instant::now();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A host's TXT strings are input: the OS chain is lowercased, bounded and stripped to
-    /// the mark charset, MACs split on commas with blanks dropped, a bad port reads as absent.
-    #[test]
-    fn txt_fields_are_bounded_and_never_trusted() {
-        let (mgmt, mac, os) = txt_fields(
-            Some("47990"),
-            Some("aa:bb:cc:dd:ee:ff, , 11:22:33:44:55:66"),
-            Some("Linux/Fedora/Bazzite"),
-        );
-        assert_eq!(mgmt, Some(47990));
-        assert_eq!(mac, vec!["aa:bb:cc:dd:ee:ff", "11:22:33:44:55:66"]);
-        assert_eq!(os, "linux/fedora/bazzite");
-        let (mgmt, mac, os) = txt_fields(Some("port"), None, Some("a/b/c/d/e/f/g"));
-        assert_eq!(mgmt, None);
-        assert!(mac.is_empty());
-        assert_eq!(os, "a/b/c/d/e", "five tokens at most");
-        assert_eq!(sanitize_os("../Win dows!//"), "windows");
-        assert_eq!(sanitize_os(&"x".repeat(40)), "x".repeat(32));
-    }
-
-    #[test]
-    fn advertised_fp_is_canonical_or_empty() {
-        let fp = "0C619FF7FCFBD520CC58909DEBF62500A79835877013728AC40C3EC1554A7D3B";
-        assert_eq!(advertised_fp(Some(fp)), fp.to_lowercase());
-        assert_eq!(advertised_fp(Some("0c61")), "");
-        assert_eq!(advertised_fp(Some(&"zz".repeat(32))), "");
-        assert_eq!(advertised_fp(None), "");
     }
 }

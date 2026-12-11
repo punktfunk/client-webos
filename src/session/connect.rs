@@ -63,7 +63,7 @@ pub struct Connected {
     media: Mutex<Media>,
     /// Where this session's audio actually ended up — the preference, resolved against what the
     /// load produced.
-    pub audio_route: crate::services::store::AudioRoutePref,
+    pub audio_route: crate::core::model::AudioRoutePref,
 }
 
 /// The session's decode pipeline and what its next load needs.
@@ -192,7 +192,7 @@ pub struct ConnectParams {
     /// Pad-audio render bits (`session::pad_audio::CAP_*`); non-zero advertises
     /// `CLIENT_CAP_PAD_AUDIO`. The per-pad declaration rides the arrival, not the handshake.
     pub pad_audio_caps: u8,
-    pub audio_route: crate::services::store::AudioRoutePref,
+    pub audio_route: crate::core::model::AudioRoutePref,
     pub present_priority: pf_client_core::trust::PresentPriority,
     /// The panel volume advertised to the host and used until host metadata arrives.
     pub display_hdr: quic::HdrMeta,
@@ -206,6 +206,7 @@ pub struct ConnectParams {
 fn codec_bit(pref: CodecPref) -> u8 {
     match pref {
         CodecPref::Auto => 0,
+        CodecPref::PyroWave => quic::CODEC_PYROWAVE,
         CodecPref::H264 => quic::CODEC_H264,
         CodecPref::Hevc => quic::CODEC_HEVC,
         CodecPref::Av1 => quic::CODEC_AV1,
@@ -260,7 +261,7 @@ impl Negotiated {
         let hdr = params.hdr_enabled && caps.hdr && codec_pref.allows_ten_bit();
         // Same codec rule as HDR. NDL decodes Main10 from the SPS, and HDR metadata keys on the
         // host's colour, not the depth, so an SDR Main10 stream never flips the panel.
-        let ten_bit_sdr = params.ten_bit_sdr && caps.h265 && codec_pref.allows_ten_bit();
+        let ten_bit_sdr = params.ten_bit_sdr && caps.ten_bit && codec_pref.allows_ten_bit();
         Self {
             audio_channels,
             // VIDEO_CAP_CHACHA20: unconditional — armv7 has no hardware AES, so ChaCha20 is
@@ -287,7 +288,10 @@ impl Negotiated {
 /// Runs the handshake. Everything wire-facing has already been clamped by [`Negotiated::clamp`].
 /// A confirmed ML-DSA-87 pin with no identity to dial it on fails as `PairAgain`.
 fn dial(params: &ConnectParams, negotiated: &Negotiated) -> Result<NativeClient> {
-    let identity = params.offer_pq.then(crate::services::store::pq_identity).flatten();
+    let identity = params
+        .offer_pq
+        .then(crate::services::store::pq_identity_or_log)
+        .flatten();
     let pq = pf_client_core::trust::pq_trust_of(identity, params.pq).context("connect")?;
     NativeClient::connect(punktfunk_core::client::ConnectParams {
         compositor: params.compositor,

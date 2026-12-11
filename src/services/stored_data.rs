@@ -3,8 +3,9 @@
 //! The fixtures are the bytes the store writes. A change to the store, or to a type it
 //! serializes, that moves one of these files fails here before it reaches a player.
 //!
-//! The folder is `$HOME`, read on each call, so each test runs in a child process of this
-//! binary whose `$HOME` is a fresh temp folder. No test sets an environment variable.
+//! The folder is `$HOME`, installed once a process (`tv_store::install`), so each test runs in a
+//! child process of this binary whose `$HOME` is a fresh temp folder. No test sets an environment
+//! variable.
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -13,11 +14,12 @@ use pf_client_core::profiles::ProfilePick;
 use pf_client_core::settings::PadPrefs;
 use pf_client_core::trust::{self, StatsVerbosity};
 
-use super::{load, load_or_create_identity, pq_identity, save, Persisted};
 use crate::core::model::{AudioRoutePref, CodecPref, ExitAction, GamepadType, HdrDisplay, KnownHost};
-use crate::core::settings::{default_document, TvSettings};
+use crate::core::settings::{default_document, ConsoleSettings, TvSettings};
 use crate::core::VERSION;
 use crate::services::paths::app_dir;
+use crate::services::store::{load_or_create_identity, pq_identity_or_log as pq_identity, save, Persisted};
+use crate::services::tv_store::load;
 
 /// The document with no trailing newline, as the store writes it.
 const SETTINGS: &str = include_str!("fixtures/settings.json");
@@ -177,6 +179,7 @@ fn the_document() -> Persisted {
     Persisted {
         settings,
         known_hosts: vec![host],
+        selected_host: None,
         last_host_key: Some(HOST_PIN.into()),
         version: Some(WRITTEN_BY.into()),
         profiles: vec![profile],
@@ -191,6 +194,7 @@ fn in_own_home(test: &str, body: impl FnOnce(&Path)) {
     const CHILD: &str = "PF_STORED_DATA_HOME";
     if let Some(home) = std::env::var_os(CHILD) {
         let home = PathBuf::from(home);
+        crate::services::tv_store::install(crate::core::caps::VideoCaps::FULL);
         assert!(home.starts_with(std::env::temp_dir()), "{home:?} is not a temp folder");
         assert_eq!(app_dir(), home, "the store reads the temp folder");
         body(&home);
@@ -359,8 +363,12 @@ fn a_usable_identity_is_read_not_rewritten() {
                 "{name} is not rewritten"
             );
         }
+        // The store's lock file beside each key is no stored data.
+        let written = std::fs::read_dir(home).unwrap().map(|e| e.unwrap().file_name());
         assert_eq!(
-            std::fs::read_dir(home).unwrap().count(),
+            written
+                .filter(|name| !name.to_string_lossy().ends_with(".lock"))
+                .count(),
             IDENTITY.len(),
             "nothing is written beside the four files"
         );

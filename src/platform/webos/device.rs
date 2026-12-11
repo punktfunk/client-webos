@@ -349,7 +349,7 @@ pub fn ndl_generation() -> NdlGeneration {
 }
 
 /// What this device may offer, from [`ndl_generation`]. Published once through
-/// `core::caps::install` so the wire, the UI and settings load can't disagree.
+/// `services::tv_store::install` so the wire, the UI and settings load can't disagree.
 pub fn video_caps() -> VideoCaps {
     match ndl_generation() {
         // Decoder-wide, NOT clamped to the Opus plane's stereo: the plane is one of two audio

@@ -31,7 +31,7 @@ use crate::services::logs::{upload_to_host, HostTarget};
 use crate::services::power::{self, PowerRights};
 use crate::services::store::console::ConsoleStore;
 use crate::services::store::{self, shared, ExitAction};
-use crate::services::{budget, profiles, wol};
+use crate::services::{budget, profiles, tv_store, wol};
 
 /// How often every row is re-probed for its presence pip. Ten seconds is the desktop's
 /// cadence; this `SoC` probes sequentially on one thread rather than in parallel, so the sweep
@@ -257,7 +257,8 @@ impl Service {
     /// Keep the ML-DSA-87 pins speed tests reported, each on the record its name matches.
     fn drain_pq_pins(&self) {
         while let Ok((name, pin)) = self.pq_rx.try_recv() {
-            self.store.edit(|s| shared::keep_pq_pin(s, &name, pin));
+            self.store
+                .edit(|s| shared::parse_fp(&name).is_some_and(|name| s.keep_pq_pin(&name, Some(pin))));
         }
     }
 
@@ -267,11 +268,9 @@ impl Service {
     /// goes to anyone.
     fn mgmt_certs(&self, fp_hex: &str) -> Option<((String, String), [u8; 32])> {
         let name = shared::parse_fp(fp_hex)?;
-        let held = self
-            .store
-            .with(|s| shared::record_named(s, fp_hex).and_then(|h| h.pq()));
-        let (identity, pin) = store::mgmt_certs(&self.identity, name, held);
-        Some((identity.clone(), pin))
+        let held = self.store.with(|s| s.pq_of(&name));
+        let (identity, pin) = store::mgmt_certs(&self.identity, Some(name), held);
+        Some((identity.clone(), pin?))
     }
 
     // ---- the models the shell reads ---------------------------------------------------
@@ -409,7 +408,7 @@ impl Service {
                     addr,
                     port,
                     (&id.0, &id.1),
-                    pq_offer(),
+                    store::pq_offer(),
                     &pin,
                     &device_name,
                     budget::HOST_WAIT,
@@ -435,7 +434,7 @@ impl Service {
                             addr,
                             port,
                             (&id.0, &id.1),
-                            pq_offer(),
+                            store::pq_offer(),
                             pin,
                             &device_name,
                             budget::HOST_WAIT,
@@ -606,7 +605,7 @@ impl Service {
 
     /// The host profile this TV plays as on a saved host, through the shared edit.
     fn set_profile(&self, key: &str, profile: Option<pf_client_core::profiles::ProfilePick>) {
-        self.store.edit(|state| shared::set_profile(state, key, profile));
+        self.store.edit(|state| tv_store::set_profile(state, key, profile));
     }
 
     /// The box's profiles for the picker, answered under its pin off the menu thread. The shell
@@ -681,7 +680,7 @@ impl Service {
 
     /// Drop both pinned certificates through the shared edit; the carousel re-reads on a change.
     fn unpair_host(&self, key: &str) {
-        self.store.edit(|state| shared::unpair_host(state, key));
+        self.store.edit(|state| tv_store::unpair_host(state, key));
     }
 
     /// Create or replace one profile in the document; the shell reads its catalog from there.
@@ -798,7 +797,7 @@ impl Service {
     // ---- pairing -----------------------------------------------------------------------
 
     /// Run one pairing on its own thread: `ask` is the PIN ceremony or a request for access,
-    /// each offering this TV's ML-DSA-87 identity ([`pq_offer`]). Reports Busy under `req` now;
+    /// each offering this TV's ML-DSA-87 identity ([`store::pq_offer`]). Reports Busy under `req` now;
     /// [`Self::drain_pair`] reports Paired or Failed.
     fn start_pair(
         &mut self,
@@ -871,8 +870,8 @@ impl Service {
                 .unwrap_or(d.addr == outcome.addr && d.port == outcome.port)
         });
         self.store.edit(|state| {
-            // Only reaches a genuinely new host — `upsert_known_host` keeps an existing
-            // record's name, bindings and collections.
+            // A record this host already has keeps a name the player gave it, its bindings and
+            // its collections (`upsert_paired`).
             let mut record = KnownHost {
                 shared: pf_client_core::trust::KnownHost {
                     name: advert.map_or_else(|| outcome.addr.clone(), |d| d.name.clone()),
@@ -887,7 +886,7 @@ impl Service {
             };
             record.set_fingerprint(paired.host);
             record.set_pq(paired.pq);
-            shared::remember_host(state, record);
+            tv_store::remember_host(state, record);
             true
         });
         // It answered a handshake a moment ago, so the pip should not wait for the next sweep.
@@ -1072,10 +1071,10 @@ impl Service {
                     let certs = t
                         .fingerprint
                         .filter(|_| online)
-                        .map(|name| store::mgmt_certs(&identity, name, t.pq));
-                    let rights = certs.and_then(|(id, pin)| power::probe_rights(at, t.mgmt, id, Some(pin)).ok());
+                        .map(|name| store::mgmt_certs(&identity, Some(name), t.pq));
+                    let rights = certs.and_then(|(id, pin)| power::probe_rights(at, t.mgmt, id, pin).ok());
                     if let Some((id, pin)) = certs.filter(|_| t.screens) {
-                        let answer = library::fetch_targets(at, t.mgmt, id, Some(pin));
+                        let answer = library::fetch_targets(at, t.mgmt, id, pin);
                         let _ = screens.send((t.key.clone(), answer));
                     }
                     if tx
@@ -1212,7 +1211,7 @@ impl Service {
     fn note_reachable(&mut self, fingerprint: Option<[u8; 32]>, addr: &str, port: u16, online: bool) {
         let state = self.store.snapshot();
         let fp_hex = fingerprint.map(shared::hex).unwrap_or_default();
-        let key = crate::core::model::resolve_known(&state.known_hosts, &fp_hex, addr, port).map_or_else(
+        let key = shared::resolve(&state.known_hosts, &fp_hex, addr, port).map_or_else(
             || shared::host_key(&fp_hex, addr, port),
             |i| shared::known_host_key(&state.known_hosts[i]),
         );
@@ -1333,14 +1332,14 @@ impl Service {
         let identity = self.identity.clone();
         let pin = shared::parse_fp(fp_hex);
         // `Some` only for a record, whose own pin is the inner `Option`.
-        let record = pin.and_then(|_| self.store.with(|s| shared::record_named(s, fp_hex).map(|h| h.pq())));
+        let record = pin.and_then(|name| self.store.with(|s| s.named(&name).map(|h| h.pq())));
         let (console, pq_tx, name) = (self.handles.console.clone(), self.pq_tx.clone(), fp_hex.to_string());
         std::thread::Builder::new()
             .name("punktfunk-webos-console-speedtest".into())
             .spawn(move || {
                 // `Measuring` raises the takeover; every poll after it feeds the shell's graph.
                 console.advance_speed(&key, SpeedPhase::Measuring);
-                let pq = record.map(|held| pf_client_core::trust::pq_trust_of(store::pq_identity(), held));
+                let pq = record.map(|held| pf_client_core::trust::pq_trust_of(store::pq_identity_or_log(), held));
                 let keep = |news| {
                     let _ = pq_tx.send((name, news));
                 };
@@ -1381,13 +1380,6 @@ impl Service {
             })
             .ok();
     }
-}
-
-/// This TV's ML-DSA-87 identity as a pairing offers it, or `None` when it can't be read: the
-/// pairing stays on P-256.
-fn pq_offer() -> Option<(&'static str, &'static str)> {
-    let (cert, key) = store::pq_identity()?;
-    Some((cert, key))
 }
 
 /// Whether a saved record and a live advert are the same host: two pins decide alone

@@ -126,7 +126,7 @@ impl App {
 
         let identity = store::load_or_create_identity().context("load_or_create_identity")?;
         // Made here, before any worker asks for it. Without it this TV stays on P-256.
-        store::pq_identity();
+        store::pq_identity_or_log();
         let fonts = pf_console_ui::theme::build_fonts().context("overlay fonts")?;
         Ok(Self {
             console_gl: None,

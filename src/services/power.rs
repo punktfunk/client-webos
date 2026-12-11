@@ -161,9 +161,8 @@ impl ExitPlan {
         };
         tracing::info!("power action: {action_id} on {}", self.addr);
         let state = store::load();
-        let held = store::shared::record_named(&state, &store::shared::hex(self.name)).and_then(|h| h.pq());
-        let (identity, pin) = store::mgmt_certs(&self.identity, self.name, held);
-        invoke(&self.addr, self.mgmt_port, identity, Some(pin), action_id, budget)
+        let (identity, pin) = store::mgmt_certs(&self.identity, Some(self.name), state.pq_of(&self.name));
+        invoke(&self.addr, self.mgmt_port, identity, pin, action_id, budget)
     }
 
     /// Fires the action on the way out, blocking for at most one management-API request.

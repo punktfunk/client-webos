@@ -41,7 +41,7 @@ pub(super) fn run(
     // Why the last stream bounced back here, if it did.
     notice: Option<String>,
 ) -> Result<UiOutcome> {
-    let state = store::load();
+    let state = crate::services::tv_store::load();
     let writer = Arc::new(StateWriter::spawn(state.clone()));
     let store = Arc::new(ConsoleStore::new(state, writer));
     let handles = ConsoleHandles::new();
@@ -396,7 +396,7 @@ pub(super) fn run(
             let (handle, mut target, settings, gamepad_auto) = connect.take().expect("just checked");
             let (joined, pq_pin) = handle.join();
             if let Some(pin) = pq_pin {
-                store.edit(|s| shared::keep_pq_pin(s, &shared::hex(target.fingerprint), pin));
+                store.edit(|s| s.keep_pq_pin(&target.fingerprint, Some(pin)));
                 target.pq = Some(pin);
             }
             match joined.expect("connect thread panicked") {
@@ -596,6 +596,7 @@ fn start_launch(
         want.launch.as_deref(),
         want.preset.as_deref(),
     );
+    settings.clamp_to_tv();
     let gamepad_auto = settings.gamepad_type() == store::GamepadType::Auto;
     settings = resolve_gamepad_type(settings, game_controller);
     let (target, key) = launch_target(&state, want)?;
@@ -622,8 +623,7 @@ fn launch_target(state: &store::Persisted, want: Launch) -> Result<(ConnectTarge
         profile,
         ..
     } = want;
-    let known =
-        crate::core::model::resolve_known(&state.known_hosts, &fp_hex, &addr, port).map(|i| &state.known_hosts[i]);
+    let known = shared::resolve(&state.known_hosts, &fp_hex, &addr, port).map(|i| &state.known_hosts[i]);
     let fingerprint = known
         .and_then(crate::core::model::KnownHost::fingerprint)
         .or_else(|| shared::parse_fp(&fp_hex))
@@ -633,9 +633,10 @@ fn launch_target(state: &store::Persisted, want: Launch) -> Result<(ConnectTarge
         port,
         fingerprint,
         pq: known.and_then(|h| h.pq()),
-        saved: shared::record_named(state, &shared::hex(fingerprint)).is_some(),
+        saved: state.named(&fingerprint).is_some(),
         launch,
         profile,
+        overrides: None,
     };
     Ok((target, known.map(shared::known_host_key)))
 }

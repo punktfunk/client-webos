@@ -1124,8 +1124,18 @@ name = "pf-console-app"
 version = "0.49.0"
 dependencies = [
  "anyhow",
+ "image",
+ "pf-client-core",
+ "pf-console-ui",
+ "pf-l10n",
  "punktfunk-core",
+ "rustls",
+ "serde",
+ "serde_json",
  "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "ureq",
 ]
 
 [[package]]

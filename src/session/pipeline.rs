@@ -12,10 +12,10 @@ use punktfunk_core::client::NativeClient;
 use punktfunk_core::session::Frame;
 
 use crate::core::media::{AudioPlane, AudioSink, VideoSink};
+use crate::core::model::AudioRoutePref;
 use crate::platform::webos::device::{self, NdlGeneration};
 use crate::platform::webos::ndl::v1::NdlV1Video;
 use crate::platform::webos::ndl::{join_thread, NdlCodec, NdlVideo};
-use crate::services::store::AudioRoutePref;
 use crate::session::audio::AudioStage;
 use crate::session::connect::ConnectParams;
 use crate::session::pump::{spawn_audio_feed, video_pump};

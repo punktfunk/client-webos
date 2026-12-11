@@ -1,4 +1,4 @@
-pub mod caps;
+pub use pf_console_app::core::caps;
 pub mod dial;
 pub mod errors;
 pub use pf_console_app::core::input;
