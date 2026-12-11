@@ -32,6 +32,7 @@ use crate::services::power::{self, PowerRights};
 use crate::services::store::console::ConsoleStore;
 use crate::services::store::{self, shared, ExitAction};
 use crate::services::{budget, profiles, screens, tv_store, wol};
+use crate::session::probe;
 
 /// How often every row is re-probed for its presence pip. Ten seconds is the desktop's
 /// cadence; this `SoC` probes sequentially on one thread rather than in parallel, so the sweep
@@ -1331,7 +1332,8 @@ impl Service {
 
     /// Measure the path to one host and report phases. Shell has already raised takeover. A
     /// pinned host with a record here is offered this TV's ML-DSA-87 identity, and the pin the
-    /// dial reports comes back on `pq_tx` under its name.
+    /// dial reports comes back on `pq_tx` under its name. The dial offers `ChaCha20`, as a stream
+    /// from this TV does, so the test measures the cipher a stream decrypts.
     fn speed_test(&self, key: String, addr: String, port: u16, fp_hex: &str, host_name: String) {
         let identity = self.identity.clone();
         let pin = shared::parse_fp(fp_hex);
@@ -1344,44 +1346,35 @@ impl Service {
                 // `Measuring` raises the takeover; every poll after it feeds the shell's graph.
                 console.advance_speed(&key, SpeedPhase::Measuring);
                 let pq = record.map(|held| pf_client_core::trust::pq_trust_of(store::pq_identity_or_log(), held));
-                let keep = |news| {
-                    let _ = pq_tx.send((name, news));
-                };
-                let probe = pq.transpose().map_err(anyhow::Error::from).and_then(|pq| {
-                    crate::session::probe::run_speed_probe(&addr, port, identity, pin, pq.flatten(), keep, |o| {
-                        console.advance_speed(
-                            &key,
-                            SpeedPhase::Progress {
-                                kbps: o.throughput_kbps,
-                            },
-                        )
-                    })
+                let dialed = pq.transpose().map_err(anyhow::Error::from).and_then(|pq| {
+                    probe::dial_speed_probe(
+                        &addr,
+                        port,
+                        identity,
+                        pin,
+                        pq.flatten(),
+                        punktfunk_core::quic::VIDEO_CAP_CHACHA20,
+                        budget::SPEED_TEST,
+                    )
                 });
-                match probe {
-                    Ok(r) => {
-                        let kbps = r.outcome.throughput_kbps;
-                        tracing::info!(
-                            "console: speed test on {host_name} — {kbps} kbps, {:.1}% loss (confirmed={})",
-                            r.outcome.loss_pct,
-                            r.confirmed,
-                        );
-                        console.advance_speed(
-                            &key,
-                            SpeedPhase::Done {
-                                throughput_kbps: kbps,
-                                wall: false,
-                                clean: None,
-                                recommended_kbps: crate::core::model::recommended_bitrate_kbps(kbps),
-                                findings: Vec::new(),
-                            },
-                        );
+                let phase = match dialed {
+                    Ok(client) => {
+                        if let Some(news) = client.pq_pin {
+                            let _ = pq_tx.send((name, news));
+                        }
+                        probe::run_speed_probe(&client, |kbps| {
+                            console.advance_speed(&key, SpeedPhase::Progress { kbps });
+                        })
                     }
                     Err(e) => {
                         tracing::warn!("console: speed test on {host_name} failed: {e:#}");
-                        let why = crate::core::errors::friendly(&e, pf_l10n::client::speedtest_start_failed());
-                        console.advance_speed(&key, SpeedPhase::Failed(why));
+                        SpeedPhase::Failed(crate::core::errors::friendly(
+                            &e,
+                            pf_l10n::client::speedtest_start_failed(),
+                        ))
                     }
-                }
+                };
+                console.advance_speed(&key, phase);
             })
             .ok();
     }
