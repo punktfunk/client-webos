@@ -8,12 +8,12 @@ use std::time::{Duration, Instant};
 
 use pf_client_core::console::{OverlayAction, PointerButton, PointerInput, SessionPhase};
 use pf_client_core::menu_nav::{MenuEvent, MenuNav, MenuSample, PadInfo};
+use pf_console_app::service::{Client, Service};
 use pf_console_ui::{
     Console, ConsoleEntry, ConsoleHandles, ConsoleOptions, Device, InputSource, Key, PadTestState, Platform, Viewport,
 };
 
 use super::*;
-use crate::console::Service;
 use crate::core::perf::{ArtSnapshot, Perf};
 use crate::services::store::console::ConsoleStore;
 use crate::services::store::{shared, StateWriter};
@@ -45,7 +45,19 @@ pub(super) fn run(
     let writer = Arc::new(StateWriter::spawn(state.clone()));
     let store = Arc::new(ConsoleStore::new(state, writer));
     let handles = ConsoleHandles::new();
-    let mut service = Service::new(handles.clone(), store.clone(), identity.clone());
+    let client = Client {
+        build: format!(
+            "punktfunk-webos {} (webos {})",
+            crate::core::VERSION,
+            std::env::consts::ARCH
+        ),
+        // The notices `build.rs` writes beside the crate, compiled in deflated: the ipk ships no copy.
+        notices: include_bytes!(concat!(env!("OUT_DIR"), "/notices.deflate")),
+        // A stream from this TV decrypts ChaCha20, so the speed test measures that cipher.
+        video_caps: punktfunk_core::quic::VIDEO_CAP_CHACHA20,
+        browse: Some(Box::new(crate::services::discovery::MdnsBrowse::start())),
+    };
+    let mut service = Service::new(handles.clone(), store.clone(), identity.clone(), client);
 
     let console_gl = bring_up(gl, window, true).context("console: GL host")?;
 
@@ -312,7 +324,7 @@ pub(super) fn run(
             sample = merge_samples(open_pads.iter().map(pad_sample));
         }
         menu_out.clear();
-        let test = service.pad_test.then(|| pad_reading(open_pads));
+        let test = service.pad_test().then(|| pad_reading(open_pads));
         if let Some(state) = step_pads(&mut nav, &mut test_last, &sample, test, Instant::now(), &mut menu_out) {
             handles.console.set_pad_test(state);
         }

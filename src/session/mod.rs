@@ -11,9 +11,9 @@
 //! stream overlays (Skia on a GL context).
 //!
 //! The module is split by phase: `connect` runs the handshake, `pipeline` builds the decode path
-//! it settled on, and `pump` keeps it fed. The pumps, `stage`, `timeline`, the overlay's
-//! counters (`StreamStats`) and the speed test (`probe`) are `pf_console_app`'s; `poc_bridge` is
-//! what NDL needs fed ahead of an HEVC anchor. The bounded teardown join is `services::join`.
+//! it settled on, and `pump` keeps it fed. The pumps, `stage`, `timeline` and the overlay's
+//! counters (`StreamStats`) are `pf_console_app`'s; `poc_bridge` is what NDL needs fed ahead of
+//! an HEVC anchor. The bounded teardown join is `services::join`.
 //!
 //! Nothing here touches SDL: the pad-feedback drain, which does, lives with the loop that owns
 //! the SDL objects (`runtime::session_ext`).
@@ -25,5 +25,5 @@ mod poc_bridge;
 
 pub use connect::{connect, ConnectAttempt, ConnectParams, Connected};
 pub use pf_console_app::session::pump::spawn_audio_feed;
-pub use pf_console_app::session::{probe, StreamStats};
+pub use pf_console_app::session::StreamStats;
 use pf_console_app::session::{pump, stage, timeline};

@@ -1,52 +1,27 @@
 //! LAN discovery via mDNS. Direct mdns-sd dep to avoid pf-client-core's FFmpeg/PipeWire.
+use std::time::Instant;
+
 use mdns_sd::{ServiceDaemon, ServiceEvent};
+use pf_console_app::service::Browse;
+use pf_console_app::services::discovery::{advert, DiscoveredHost};
 
 /// mDNS service type punktfunk hosts advertise.
 const SERVICE_TYPE: &str = "_punktfunk._udp.local.";
 
-#[derive(Clone, Debug)]
-pub struct DiscoveredHost {
-    pub name: String,
-    pub addr: String,
-    pub port: u16,
-    /// Management API port from mDNS (None → `library::DEFAULT_MGMT_PORT`).
-    pub mgmt_port: Option<u16>,
-    /// Wake-on-LAN MACs from mDNS (learned while awake, persisted to `KnownHost`).
-    pub mac: Vec<String>,
-    /// Generic-to-specific OS identity chain, such as `linux/fedora/bazzite`.
-    pub os: String,
-    /// The advertised certificate fingerprint, lowercase hex; empty without one. An advert is
-    /// unauthenticated: only the host's approval of this TV makes it a pairing.
-    pub fp_hex: String,
-    /// When this advert last resolved — see [`Discovery::settled_browse`].
-    pub seen: std::time::Instant,
-}
-
-/// Turns a resolved record into a host by the consoles' advert parse
-/// (`pf_console_app::services::discovery::advert`, core's TXT rules), or `None` if it isn't
-/// usable: another protocol, or no IPv4 address.
+/// Turns a resolved record into a host by the consoles' advert parse (core's TXT rules), or
+/// `None` if it isn't usable: another protocol, or no IPv4 address.
 fn parse_discovery(info: &mdns_sd::ResolvedService) -> Option<DiscoveredHost> {
     let props = info.get_properties();
     let v4: Vec<std::net::Ipv4Addr> = info.get_addresses_v4().iter().copied().collect();
     let txt = |key: &str| props.get_property_val_str(key);
-    let Some(advert) = pf_console_app::services::discovery::advert(info.get_fullname(), info.get_port(), &v4, txt)
-    else {
+    let host = advert(info.get_fullname(), info.get_port(), &v4, txt);
+    if host.is_none() {
         tracing::warn!(
             "mdns: resolved {} is no host this client can dial, skipping",
             info.get_fullname()
         );
-        return None;
-    };
-    Some(DiscoveredHost {
-        name: advert.name,
-        addr: advert.addr,
-        port: advert.port,
-        mgmt_port: advert.mgmt_port,
-        mac: advert.mac,
-        os: advert.os,
-        fp_hex: advert.fp_hex,
-        seen: std::time::Instant::now(),
-    })
+    }
+    host
 }
 
 /// mdns-sd doubles its PTR re-query interval every round (1s, 2s ... capped at an hour) and
@@ -61,8 +36,8 @@ const BROWSE_SETTLE: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// A running browse for punktfunk hosts, drained from the menu tick. No thread of its own —
 /// mdns-sd's daemon already runs one. That daemon re-queries on its own timers, so what keeps
-/// discovery off the network during a stream is `console::model::Service` dropping this (and
-/// with it the daemon) when the menu loop exits, not the tick.
+/// discovery off the network during a stream is the console service dropping this (and with it
+/// the daemon) when the menu loop exits, not the tick.
 pub struct Discovery {
     daemon: ServiceDaemon,
     events: mdns_sd::Receiver<ServiceEvent>,
@@ -140,5 +115,43 @@ impl Discovery {
             Err(e) => tracing::error!("mdns: re-browse({SERVICE_TYPE}) failed: {e}"),
         }
         self.last_browse = std::time::Instant::now();
+    }
+}
+
+/// The console service's browse: the daemon, or `None` while it would not start. Rescan starts
+/// the browse over, or tries the daemon again.
+pub struct MdnsBrowse(Option<Discovery>);
+
+impl MdnsBrowse {
+    pub fn start() -> Self {
+        Self(Discovery::start())
+    }
+}
+
+impl Browse for MdnsBrowse {
+    fn poll(&mut self) -> Vec<DiscoveredHost> {
+        self.0.as_mut().map(Discovery::poll).unwrap_or_default()
+    }
+
+    /// One advert per `addr:port`, kept until a settled re-browse has not found it: mdns-sd
+    /// resolves a host once per browse, and a sleeping box sends no goodbye.
+    fn hear(&self, heard: &mut Vec<(DiscoveredHost, Instant)>, arrived: Vec<DiscoveredHost>, now: Instant) -> bool {
+        let changed = !arrived.is_empty();
+        for host in arrived {
+            heard.retain(|(d, _)| (d.addr.as_str(), d.port) != (host.addr.as_str(), host.port));
+            heard.push((host, now));
+        }
+        let before = heard.len();
+        if let Some(since) = self.0.as_ref().and_then(Discovery::settled_browse) {
+            heard.retain(|(_, at)| *at >= since);
+        }
+        changed | (heard.len() != before)
+    }
+
+    fn rescan(&mut self) {
+        match &mut self.0 {
+            Some(discovery) => discovery.rebrowse(),
+            None => self.0 = Discovery::start(),
+        }
     }
 }

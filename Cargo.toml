@@ -64,8 +64,6 @@ sdl3 = { version = "0.20", default-features = false }
 sdl3-sys = { version = "0.7", default-features = false }
 opus = "0.4"
 libc = "0.2"
-# Inflates the embedded third-party notices; already in the tree via png.
-miniz_oxide = "0.8"
 # Keep default features/textlayout for the prebuilt Skia archive.
 skia-safe = { version = "0.158", features = ["gl", "textlayout"] }
 
