@@ -346,6 +346,7 @@ pub(super) fn run(
                     preset,
                     profile,
                 } => {
+                    let overrides = launch.as_deref().and_then(|id| service.game_overrides(&fp_hex, id));
                     let want = Launch {
                         addr,
                         port,
@@ -353,6 +354,7 @@ pub(super) fn run(
                         launch,
                         preset,
                         profile,
+                        overrides,
                     };
                     let where_ = format!("{title} on {}:{}", want.addr, want.port);
                     match start_launch(&store, identity, game_controller, want) {
@@ -558,7 +560,7 @@ pub(super) fn bring_up<'a>(
 }
 
 /// What the shell committed to launch: the host, a title or the desktop, a one-off settings
-/// preset and the host profile to play as.
+/// preset, the host profile to play as, and what the host set for the title.
 struct Launch {
     addr: String,
     port: u16,
@@ -566,6 +568,7 @@ struct Launch {
     launch: Option<String>,
     preset: Option<String>,
     profile: Option<String>,
+    overrides: Option<pf_client_core::library::GameOverrides>,
 }
 
 /// A joined connect waiting for its first frame before the shell hands over.
@@ -610,6 +613,10 @@ fn start_launch(
         want.launch.as_deref(),
         want.preset.as_deref(),
     );
+    // The host's HDR and pad for the title, before this TV's gates read them.
+    if let Some(o) = &want.overrides {
+        settings.apply_game_overrides(o);
+    }
     settings.clamp_to_tv();
     let gamepad_auto = settings.gamepad_type() == store::GamepadType::Auto;
     settings = resolve_gamepad_type(settings, game_controller);
@@ -635,6 +642,7 @@ fn launch_target(state: &store::Persisted, want: Launch) -> Result<(ConnectTarge
         fp_hex,
         launch,
         profile,
+        overrides,
         ..
     } = want;
     let known = shared::resolve(&state.known_hosts, &fp_hex, &addr, port).map(|i| &state.known_hosts[i]);
@@ -650,7 +658,7 @@ fn launch_target(state: &store::Persisted, want: Launch) -> Result<(ConnectTarge
         saved: state.named(&fingerprint).is_some(),
         launch,
         profile,
-        overrides: None,
+        overrides,
     };
     Ok((target, known.map(shared::known_host_key)))
 }
@@ -923,6 +931,7 @@ mod tests {
             launch: None,
             preset: None,
             profile: None,
+            overrides: None,
         };
         let (target, key) = launch_target(&state, want("11".repeat(32))).expect("a paired host");
         assert_eq!(

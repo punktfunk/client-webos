@@ -141,7 +141,7 @@ fn spawn_connect(
     target: ConnectTarget,
     settings: store::Settings,
 ) -> Result<PendingConnect> {
-    let (host, port, fp, pq, saved, launch, profile) = (
+    let (host, port, fp, pq, saved, launch, profile, overrides) = (
         target.host,
         target.port,
         target.fingerprint,
@@ -149,13 +149,20 @@ fn spawn_connect(
         target.saved,
         target.launch,
         target.profile,
+        target.overrides,
     );
     let attempt = std::sync::Arc::new(session::ConnectAttempt::default());
     let worker_attempt = attempt.clone();
     std::thread::Builder::new()
         .name("punktfunk-webos-connect".into())
         .spawn(move || {
-            let mode = stream_mode(&settings, crate::platform::webos::device::native_mode());
+            let native = crate::platform::webos::device::native_mode();
+            let mut mode = stream_mode(&settings, native);
+            // The host's size and rate for the title, fitted to the panel.
+            if let Some(o) = &overrides {
+                let max = punktfunk_core::render_scale::max_dimension(&settings.codec);
+                mode = punktfunk_core::game_overrides::fit(mode, native, o, max);
+            }
             tracing::info!("requesting {}x{}@{}", mode.width, mode.height, mode.refresh_hz);
             session::connect(
                 &session::ConnectParams {
