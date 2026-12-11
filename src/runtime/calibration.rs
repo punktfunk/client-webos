@@ -265,7 +265,7 @@ pub(super) fn run(
     fonts: &pf_console_ui::theme::Fonts,
     display: (u32, u32),
 ) -> Result<StreamOutcome> {
-    let settings = store::load().settings;
+    let settings = crate::services::tv_store::load().settings;
     let stored = settings.hdr_display().normalized();
     let ui = overlay::look(&settings);
     let step = Step::default();
@@ -364,7 +364,7 @@ pub(super) fn run(
 }
 
 fn save(volume: HdrDisplay) {
-    let mut state = store::load();
+    let mut state = crate::services::tv_store::load();
     state.settings.set_hdr_display(volume, true);
     match store::save(&state) {
         Ok(()) => tracing::info!(

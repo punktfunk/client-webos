@@ -110,7 +110,7 @@ fn system_info() -> &'static str {
 pub fn sdk_version() -> Option<(u32, u32)> {
     static SDK_VERSION: OnceLock<Option<(u32, u32)>> = OnceLock::new();
     *SDK_VERSION.get_or_init(|| {
-        if let Some(over) = crate::logger::webos_sdk_override() {
+        if let Some(over) = crate::logger::launch_param("webos_sdk") {
             if let Some(v) = parse_sdk_version(over) {
                 tracing::info!("webOS SDK version overridden at launch: {over}");
                 return Some(v);
@@ -349,7 +349,7 @@ pub fn ndl_generation() -> NdlGeneration {
 }
 
 /// What this device may offer, from [`ndl_generation`]. Published once through
-/// `core::caps::install` so the wire, the UI and settings load can't disagree.
+/// `services::tv_store::install` so the wire, the UI and settings load can't disagree.
 pub fn video_caps() -> VideoCaps {
     match ndl_generation() {
         // Decoder-wide, NOT clamped to the Opus plane's stereo: the plane is one of two audio

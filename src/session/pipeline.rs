@@ -12,13 +12,14 @@ use punktfunk_core::client::NativeClient;
 use punktfunk_core::session::Frame;
 
 use crate::core::media::{AudioPlane, AudioSink, VideoSink};
+use crate::core::model::AudioRoutePref;
 use crate::platform::webos::device::{self, NdlGeneration};
 use crate::platform::webos::ndl::v1::NdlV1Video;
-use crate::platform::webos::ndl::{join_thread, NdlCodec, NdlVideo};
-use crate::services::store::AudioRoutePref;
+use crate::platform::webos::ndl::{join_thread, NdlCodec, NdlSink, NdlVideo};
 use crate::session::audio::AudioStage;
 use crate::session::connect::ConnectParams;
-use crate::session::pump::{spawn_audio_feed, video_pump};
+use crate::session::poc_bridge::PocBridge;
+use crate::session::pump::{spawn_audio_feed, AudioFeed, Reformat, VideoPump};
 use crate::session::stage::{SinkConfig, VideoStage};
 use crate::session::StreamStats;
 
@@ -52,8 +53,8 @@ pub struct MediaPipeline {
     clock_thread: Option<std::thread::JoinHandle<()>>,
     /// This load's own stop, so a reload ends these threads and not the session.
     stop: Arc<AtomicBool>,
-    /// The frame between two loads: the one the video pump starts on, then the one it ended on
-    /// because it opens a format this load does not decode.
+    /// The frame the video pump ended on: it opens a format or a picture size this load does not
+    /// decode.
     reformat: Arc<Mutex<Option<Frame>>>,
     /// NDL's unload count once this load was up, so a reload waits for this load's own unload.
     unloads_at_load: u64,
@@ -96,10 +97,11 @@ impl MediaPipeline {
             player.name(),
             client.audio_channels,
         );
-        let reformat = Arc::new(Mutex::new(first));
+        let reformat = Arc::new(Mutex::new(None));
         let video_thread = spawn_video_thread(
             client,
             player,
+            first,
             &reformat,
             stop,
             stats,
@@ -129,7 +131,7 @@ impl MediaPipeline {
         ))
     }
 
-    /// The frame that opens the host's new format, once the video pump has ended on it.
+    /// The frame that opens the stream's new format or size, once the video pump has ended on it.
     pub fn take_reformat(&self) -> Option<Frame> {
         if !self.video_thread.is_finished() {
             return None;
@@ -137,7 +139,7 @@ impl MediaPipeline {
         self.reformat.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 
-    /// A load decodes one format: this one unloads and settles, and a load for the format
+    /// A load decodes one format at one size: this one unloads and settles, and a load for what
     /// `first` opens takes over from that frame. The session, and the SDL audio, stay up.
     pub(super) fn rebuild(
         self,
@@ -205,7 +207,7 @@ fn load_player(client: &NativeClient, params: &MediaParams) -> Result<(Box<dyn V
     let app_id = crate::platform::webos::ndl::app_id();
     let (width, height) = (resolved_mode.width as i32, resolved_mode.height as i32);
     let player: Box<dyn VideoSink> = match device::ndl_generation() {
-        NdlGeneration::V2 => Box::new(Arc::new(
+        NdlGeneration::V2 => Box::new(NdlSink(Arc::new(
             // V2 loads ask for a plane to enable NDL pacing (docs/NOTES.md).
             NdlVideo::load(
                 &app_id,
@@ -221,7 +223,7 @@ fn load_player(client: &NativeClient, params: &MediaParams) -> Result<(Box<dyn V
                 },
             )
             .context("NDL load")?,
-        )),
+        ))),
         NdlGeneration::V1 => Box::new(NdlV1Video::load(&app_id, width, height, codec).context("NDL v1 load")?),
     };
     tracing::info!(
@@ -267,10 +269,13 @@ fn audio_path_label(pref: AudioRoutePref, route: AudioRoutePref, has_plane: bool
     }
 }
 
+/// The video thread: `first`, then the transport, through a stage on `player`. A frame that
+/// needs a new load ends the thread and waits in `reformat`.
 #[allow(clippy::too_many_arguments)]
 fn spawn_video_thread(
     client: &Arc<NativeClient>,
     player: Box<dyn VideoSink>,
+    first: Option<Frame>,
     reformat: &Arc<Mutex<Option<Frame>>>,
     stop: &Arc<AtomicBool>,
     stats: &Arc<StreamStats>,
@@ -278,23 +283,26 @@ fn spawn_video_thread(
     present_priority: pf_client_core::trust::PresentPriority,
     route: AudioRoutePref,
 ) -> Result<std::thread::JoinHandle<()>> {
-    let codec = client.video_format().codec;
-    // NDL shows every picture it decodes, so a refresh wave's sweep would be on glass. The host
-    // answers a loss it cannot anchor with a keyframe instead. Said for each load.
-    client.set_wave_heals(false);
+    let hevc = client.video_format().codec == punktfunk_core::quic::CODEC_HEVC;
+    // Said for each load: on `false` the host answers a loss it cannot anchor with a keyframe.
+    client.set_wave_heals(player.caps().wave_heals);
     let cfg = SinkConfig {
         stream_hz: client.mode().refresh_hz,
         report_decode_latency: client.wants_decode_latency(),
         present_priority,
-        hevc: codec == punktfunk_core::quic::CODEC_HEVC,
     };
     let audio_rides_plane = route.on_ndl_plane();
     let (client, reformat, stop, stats) = (client.clone(), reformat.clone(), stop.clone(), stats.clone());
     std::thread::Builder::new()
         .name("punktfunk-webos-video".into())
         .spawn(move || {
-            let stage = VideoStage::new(player, stats.clone(), &cfg);
-            video_pump(client, stage, reformat, stop, stats, is_hdr, audio_rides_plane);
+            let mut stage = VideoStage::new(player, stats.clone(), &cfg);
+            // NDL derives an HEVC picture's POC from the one fed before it, which a hold skips.
+            if hevc {
+                stage = stage.with_bridge(Box::new(PocBridge::default()));
+            }
+            let reformat = Reformat::HandOver(reformat);
+            VideoPump::new(client, stage, reformat, stats, is_hdr, audio_rides_plane).run(first, &stop);
         })
         .context("spawn video thread")
 }

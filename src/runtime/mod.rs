@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use punktfunk_core::config::{CompositorPref, Mode};
 
 use crate::core::model::ConnectTarget;
-use crate::core::settings::TvSettings;
+use crate::core::settings::{ConsoleSettings, TvSettings};
 use crate::platform::webos::cursor;
 use crate::platform::webos::gamepad;
 use crate::platform::webos::keyboard;
@@ -135,13 +135,13 @@ fn stream_mode(settings: &store::Settings, native: Mode) -> Mode {
 
 /// Start the connect on its own thread. The caller joins it once `PendingConnect::is_finished`
 /// says so (the console keeps its Connecting card up meanwhile; a reconnect polls it in
-/// `stream::wait_for_dial`).
+/// `stream::wait_on`).
 fn spawn_connect(
     identity: (String, String),
     target: ConnectTarget,
     settings: store::Settings,
 ) -> Result<PendingConnect> {
-    let (host, port, fp, pq, saved, launch, profile) = (
+    let (host, port, fp, pq, saved, launch, profile, overrides) = (
         target.host,
         target.port,
         target.fingerprint,
@@ -149,13 +149,20 @@ fn spawn_connect(
         target.saved,
         target.launch,
         target.profile,
+        target.overrides,
     );
     let attempt = std::sync::Arc::new(session::ConnectAttempt::default());
     let worker_attempt = attempt.clone();
     std::thread::Builder::new()
         .name("punktfunk-webos-connect".into())
         .spawn(move || {
-            let mode = stream_mode(&settings, crate::platform::webos::device::native_mode());
+            let native = crate::platform::webos::device::native_mode();
+            let mut mode = stream_mode(&settings, native);
+            // The host's size and rate for the title, fitted to the panel.
+            if let Some(o) = &overrides {
+                let max = punktfunk_core::render_scale::max_dimension(&settings.codec);
+                mode = punktfunk_core::game_overrides::fit(mode, native, o, max);
+            }
             tracing::info!("requesting {}x{}@{}", mode.width, mode.height, mode.refresh_hz);
             session::connect(
                 &session::ConnectParams {
@@ -320,8 +327,13 @@ pub fn run() -> Result<()> {
     // whole process so logging never blocks a caller (in particular the
     // video-pump thread) on a slow disk or a dev machine not draining its
     // telemetry listener fast enough.
-    let app_dir = store::app_dir();
-    let _guard = crate::logger::init_subscriber(&app_dir).context("init logger")?;
+    let app_dir = crate::services::tv_store::home();
+    let files = crate::logger::LogFiles {
+        dir: app_dir.clone(),
+        app: "punktfunk-webos",
+        version: crate::core::VERSION,
+    };
+    let _guard = crate::logger::init_subscriber(files, &[], None).context("init logger")?;
     tracing::info!("punktfunk-webos starting");
     disable_core_dumps(&app_dir);
     // Logged before anything else can fail: a report from a model neither developer
@@ -332,8 +344,8 @@ pub fn run() -> Result<()> {
     let tags = crate::platform::webos::device::ui_languages();
     let language = pf_l10n::set_languages(tags);
     tracing::info!(?tags, language, "UI language");
-    // Before settings load or any UI exists: `store::load` clamps against this.
-    crate::core::caps::install(crate::platform::webos::device::video_caps());
+    // Before settings load or any UI exists: `store::load` clamps against the caps.
+    crate::services::tv_store::install(crate::platform::webos::device::video_caps());
     // A panic on ANY thread otherwise goes only to stderr, which a SAM-launched
     // native app has no terminal for — the app simply vanishes back to the
     // launcher with nothing written down. Routing it through `tracing` puts the

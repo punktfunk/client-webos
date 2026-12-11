@@ -8,12 +8,12 @@ use std::time::{Duration, Instant};
 
 use pf_client_core::console::{OverlayAction, PointerButton, PointerInput, SessionPhase};
 use pf_client_core::menu_nav::{MenuEvent, MenuNav, MenuSample, PadInfo};
+use pf_console_app::service::{Client, Service};
 use pf_console_ui::{
     Console, ConsoleEntry, ConsoleHandles, ConsoleOptions, Device, InputSource, Key, PadTestState, Platform, Viewport,
 };
 
 use super::*;
-use crate::console::Service;
 use crate::core::perf::{ArtSnapshot, Perf};
 use crate::services::store::console::ConsoleStore;
 use crate::services::store::{shared, StateWriter};
@@ -38,14 +38,31 @@ pub(super) fn run(
     game_controller: &sdl3::GamepadSubsystem,
     open_pads: &mut pads::Pads,
     identity: &(String, String),
-    // Why the last stream bounced back here, if it did.
-    notice: Option<String>,
+    opening: Opening,
 ) -> Result<UiOutcome> {
-    let state = store::load();
+    let Opening {
+        notice,
+        first,
+        played,
+        streamed,
+    } = opening;
+    let state = crate::services::tv_store::load();
     let writer = Arc::new(StateWriter::spawn(state.clone()));
     let store = Arc::new(ConsoleStore::new(state, writer));
     let handles = ConsoleHandles::new();
-    let mut service = Service::new(handles.clone(), store.clone(), identity.clone());
+    let client = Client {
+        build: format!(
+            "punktfunk-webos {} (webos {})",
+            crate::core::VERSION,
+            std::env::consts::ARCH
+        ),
+        // The notices `build.rs` writes beside the crate, compiled in deflated: the ipk ships no copy.
+        notices: include_bytes!(concat!(env!("OUT_DIR"), "/notices.deflate")),
+        // A stream from this TV decrypts ChaCha20, so the speed test measures that cipher.
+        video_caps: punktfunk_core::quic::VIDEO_CAP_CHACHA20,
+        browse: Some(Box::new(crate::services::discovery::MdnsBrowse::start())),
+    };
+    let mut service = Service::new(handles.clone(), store.clone(), identity.clone(), client);
 
     let console_gl = bring_up(gl, window, true).context("console: GL host")?;
 
@@ -81,12 +98,15 @@ pub(super) fn run(
         // The same list `run` set the language from, for the kit's own `set_languages`.
         languages: crate::platform::webos::device::ui_languages().to_vec(),
     };
-    // Land back on the shelf the last stream was launched from (`Persisted::last_host_key`).
-    // The shell sends that shelf's fetch itself.
-    let entry = service
-        .selected_row()
-        .map_or(ConsoleEntry::Home, |row| ConsoleEntry::Library(Box::new(row)));
-    let opened_on_a_shelf = matches!(entry, ConsoleEntry::Library(_));
+    // After a launch, the shelf of the host launched on; otherwise where Start in and the default
+    // host say. The shell sends that shelf's fetch itself.
+    let entry = match played {
+        Some(name) => service
+            .row_named(name)
+            .map_or(ConsoleEntry::Home, |row| ConsoleEntry::Library(Box::new(row))),
+        None => start_entry(&service, &store, first),
+    };
+    let opened_on_a_shelf = !matches!(entry, ConsoleEntry::Home);
     let mut console = Console::new(opts, entry, &handles).context("console: shell")?;
     // Every tab drawn once, unseen, so the GL driver compiles their programs now rather than
     // stalling 50–170 ms on the first visit to each. Each frame is flushed and waited out
@@ -147,7 +167,7 @@ pub(super) fn run(
         let frame_start = Instant::now();
         if QUIT_REQUESTED.load(Ordering::Relaxed) {
             tracing::warn!("SIGTERM/SIGINT received in the console");
-            break 'ui UiOutcome::Quit(exit_plan(&service, identity));
+            break 'ui UiOutcome::Quit(exit_plan(&service, identity, streamed));
         }
         // Captured, or webOS kills the app rather than backgrounding it.
         if home_key_fired(&mut home_held) {
@@ -156,7 +176,7 @@ pub(super) fn run(
         // A held/root-level Back arrives as the discrete EXIT key, not as a long Back.
         if exit_gesture_fired(&mut exit_held) {
             tracing::info!("console: EXIT gesture — quitting app");
-            break 'ui UiOutcome::Quit(exit_plan(&service, identity));
+            break 'ui UiOutcome::Quit(exit_plan(&service, identity, streamed));
         }
         // webOS is documented to hand back a drawable that is not the window it was asked for
         // (handoff trap 10), while SDL reports pointer events in WINDOW coordinates. The shell
@@ -191,7 +211,7 @@ pub(super) fn run(
                     RemoteKey::Blue if !console.editing() => {
                         if crate::core::caps::video_caps().hdr {
                             tracing::info!("console: opening HDR calibration");
-                            break 'ui UiOutcome::Calibrate(exit_plan(&service, identity));
+                            break 'ui UiOutcome::Calibrate(exit_plan(&service, identity, streamed));
                         }
                         handles
                             .console
@@ -206,7 +226,7 @@ pub(super) fn run(
             match event {
                 Event::Quit { .. } => {
                     tracing::info!("quit during the console");
-                    break 'ui UiOutcome::Quit(exit_plan(&service, identity));
+                    break 'ui UiOutcome::Quit(exit_plan(&service, identity, streamed));
                 }
                 Event::GamepadAdded { which, .. } => {
                     if open_pads.add(game_controller, which).is_some() {
@@ -312,7 +332,7 @@ pub(super) fn run(
             sample = merge_samples(open_pads.iter().map(pad_sample));
         }
         menu_out.clear();
-        let test = service.pad_test.then(|| pad_reading(open_pads));
+        let test = service.pad_test().then(|| pad_reading(open_pads));
         if let Some(state) = step_pads(&mut nav, &mut test_last, &sample, test, Instant::now(), &mut menu_out) {
             handles.console.set_pad_test(state);
         }
@@ -334,6 +354,7 @@ pub(super) fn run(
                     preset,
                     profile,
                 } => {
+                    let overrides = launch.as_deref().and_then(|id| service.game_overrides(&fp_hex, id));
                     let want = Launch {
                         addr,
                         port,
@@ -341,6 +362,7 @@ pub(super) fn run(
                         launch,
                         preset,
                         profile,
+                        overrides,
                     };
                     let where_ = format!("{title} on {}:{}", want.addr, want.port);
                     match start_launch(&store, identity, game_controller, want) {
@@ -377,7 +399,7 @@ pub(super) fn run(
                 }
                 OverlayAction::Quit => {
                     tracing::info!("console: quit");
-                    break 'ui UiOutcome::Quit(exit_plan(&service, identity));
+                    break 'ui UiOutcome::Quit(exit_plan(&service, identity, streamed));
                 }
                 // SDL owns the clipboard and it lives on this thread, which is why this is an
                 // action rather than a bus command.
@@ -396,11 +418,13 @@ pub(super) fn run(
             let (handle, mut target, settings, gamepad_auto) = connect.take().expect("just checked");
             let (joined, pq_pin) = handle.join();
             if let Some(pin) = pq_pin {
-                store.edit(|s| shared::keep_pq_pin(s, &shared::hex(target.fingerprint), pin));
+                store.edit(|s| s.keep_pq_pin(&target.fingerprint, Some(pin)));
                 target.pq = Some(pin);
             }
             match joined.expect("connect thread panicked") {
                 Ok(connected) => {
+                    // The host list's Last connected order reads this stamp.
+                    service.connected(target.fingerprint);
                     reveal = Some(Reveal {
                         connected,
                         since: Instant::now(),
@@ -415,7 +439,7 @@ pub(super) fn run(
                         target,
                         settings,
                         gamepad_auto,
-                        exit_plan: exit_plan(&service, identity),
+                        exit_plan: exit_plan(&service, identity, streamed),
                     }));
                 }
             }
@@ -426,12 +450,14 @@ pub(super) fn run(
         {
             let r = reveal.take().expect("just checked");
             super::stream::live::log_reveal(r.since.elapsed());
+            // This host is the one streamed last from here on, so a quit mid-stream acts on it.
+            let plan = exit_plan(&service, identity, Some(r.target.fingerprint));
             break 'ui UiOutcome::Launch(Box::new(ConnectOutcome {
                 connected: Ok(r.connected),
                 target: r.target,
                 settings: r.settings,
                 gamepad_auto: r.gamepad_auto,
-                exit_plan: exit_plan(&service, identity),
+                exit_plan: plan,
             }));
         }
 
@@ -544,7 +570,7 @@ pub(super) fn bring_up<'a>(
 }
 
 /// What the shell committed to launch: the host, a title or the desktop, a one-off settings
-/// preset and the host profile to play as.
+/// preset, the host profile to play as, and what the host set for the title.
 struct Launch {
     addr: String,
     port: u16,
@@ -552,6 +578,7 @@ struct Launch {
     launch: Option<String>,
     preset: Option<String>,
     profile: Option<String>,
+    overrides: Option<pf_client_core::library::GameOverrides>,
 }
 
 /// A joined connect waiting for its first frame before the shell hands over.
@@ -596,57 +623,83 @@ fn start_launch(
         want.launch.as_deref(),
         want.preset.as_deref(),
     );
+    // The host's HDR and pad for the title, before this TV's gates read them.
+    if let Some(o) = &want.overrides {
+        settings.apply_game_overrides(o);
+    }
+    settings.clamp_to_tv();
     let gamepad_auto = settings.gamepad_type() == store::GamepadType::Auto;
     settings = resolve_gamepad_type(settings, game_controller);
-    let (target, key) = launch_target(&state, want)?;
+    let target = launch_target(&state, want)?;
     let handle = spawn_connect(identity.clone(), target.clone(), settings.clone())?;
-    // The menu reopens on this host's shelf, and its exit action is the one a quit runs.
-    if let Some(key) = key {
-        store.edit(|s| {
-            let changed = s.last_host_key.as_ref() != Some(&key);
-            s.last_host_key = Some(key);
-            changed
-        });
-    }
     Ok((handle, target, settings, gamepad_auto))
 }
 
-/// The dial for a launch, and the row key of the record it resolved: that record's name and
-/// ML-DSA-87 pin, else the pin the shell handed back. Fails for a host this TV has no pin for.
-fn launch_target(state: &store::Persisted, want: Launch) -> Result<(ConnectTarget, Option<String>)> {
+/// The dial for a launch: the resolved record's name and ML-DSA-87 pin, else the pin the shell
+/// handed back. Fails for a host this TV has no pin for.
+fn launch_target(state: &store::Persisted, want: Launch) -> Result<ConnectTarget> {
     let Launch {
         addr,
         port,
         fp_hex,
         launch,
         profile,
+        overrides,
         ..
     } = want;
-    let known =
-        crate::core::model::resolve_known(&state.known_hosts, &fp_hex, &addr, port).map(|i| &state.known_hosts[i]);
+    let known = shared::resolve(&state.known_hosts, &fp_hex, &addr, port).map(|i| &state.known_hosts[i]);
     let fingerprint = known
         .and_then(crate::core::model::KnownHost::fingerprint)
         .or_else(|| shared::parse_fp(&fp_hex))
         .context("that host isn't paired with this TV yet")?;
-    let target = ConnectTarget {
+    Ok(ConnectTarget {
         host: addr,
         port,
         fingerprint,
         pq: known.and_then(|h| h.pq()),
-        saved: shared::record_named(state, &shared::hex(fingerprint)).is_some(),
+        saved: state.named(&fingerprint).is_some(),
         launch,
         profile,
-    };
-    Ok((target, known.map(shared::known_host_key)))
+        overrides,
+    })
 }
 
-/// What to do on the way out to the host the last stream was launched on: that host only, and
-/// only if it answered its last reachability check — a host already down costs the whole budget
-/// on a connection that cannot complete. The plan names the host; its certificates are read when
-/// it fires.
-fn exit_plan(service: &Service, identity: &(String, String)) -> Option<crate::services::power::ExitPlan> {
+/// What one menu entry opens with, and the host whose exit action a quit runs.
+pub(super) struct Opening {
+    /// Why the last stream bounced back here, if it did.
+    pub notice: Option<String>,
+    /// The menu's first entry this run: Start in may raise a stream only here.
+    pub first: bool,
+    /// The host launched on last, whose shelf the menu reopens on.
+    pub played: Option<[u8; 32]>,
+    /// The last host a connect reached.
+    pub streamed: Option<[u8; 32]>,
+}
+
+/// Where Start in and the default host open the menu, the shared rule. A stream is raised only
+/// on the run's `first` entry; later entries land on that host's shelf.
+fn start_entry(service: &Service, store: &ConsoleStore, first: bool) -> ConsoleEntry {
+    use pf_client_core::start::{start_screen_logged, Start};
+    use pf_console_ui::SettingsStore as _;
+    let start = start_screen_logged(&store.snapshot().settings, &store.known_hosts(), "console");
+    match (start, start.host_index().and_then(|i| service.saved_row_at(i))) {
+        (Start::Stream(_), Some(row)) if first => ConsoleEntry::Stream(Box::new(row)),
+        (Start::Library(_) | Start::Stream(_), Some(row)) => ConsoleEntry::Library(Box::new(row)),
+        _ => ConsoleEntry::Home,
+    }
+}
+
+/// What to do on the way out to `host`, the one streamed last: that host only, and only if it
+/// answered its last reachability check — a host already down costs the whole budget on a
+/// connection that cannot complete. The plan names the host; its certificates are read when it
+/// fires.
+fn exit_plan(
+    service: &Service,
+    identity: &(String, String),
+    host: Option<[u8; 32]>,
+) -> Option<crate::services::power::ExitPlan> {
     let state = service.store.snapshot();
-    let known = &state.known_hosts[shared::find_known(&state.known_hosts, state.last_host_key.as_deref()?)?];
+    let known = state.named(&host?)?;
     known.exit_action.action_id()?;
     if !service.is_online(known) {
         tracing::debug!("exit action skipped: {} was not reachable", known.addr);
@@ -908,18 +961,15 @@ mod tests {
             launch: None,
             preset: None,
             profile: None,
+            overrides: None,
         };
-        let (target, key) = launch_target(&state, want("11".repeat(32))).expect("a paired host");
+        let target = launch_target(&state, want("11".repeat(32))).expect("a paired host");
         assert_eq!(
             (target.fingerprint, target.pq, target.saved),
             ([0x11; 32], Some(PqPin::Confirmed([0x22; 32])), true)
         );
-        assert_eq!(key, Some("11".repeat(32)));
-        let (target, key) = launch_target(&state, want("33".repeat(32))).expect("the shell's pin");
-        assert_eq!(
-            (target.fingerprint, target.pq, target.saved, key),
-            ([0x33; 32], None, false, None)
-        );
+        let target = launch_target(&state, want("33".repeat(32))).expect("the shell's pin");
+        assert_eq!((target.fingerprint, target.pq, target.saved), ([0x33; 32], None, false));
     }
 
     #[test]

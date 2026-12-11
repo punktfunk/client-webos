@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use punktfunk_core::client::NativeClient;
 use punktfunk_core::input::InputEvent;
 
+use crate::services::join::{join_with_timeout, SHUTDOWN_JOIN_TIMEOUT};
 use crate::session::audio::AudioStage;
 use crate::session::{self, Connected, StreamStats};
 
@@ -140,7 +141,7 @@ impl Connected {
     /// fed before its device is dropped.
     pub(crate) fn stop_audio_feed(&self, handle: std::thread::JoinHandle<()>) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        session::join_audio_feed(handle);
+        join_with_timeout(handle, SHUTDOWN_JOIN_TIMEOUT, "audio-feed", || ());
     }
 
     pub(crate) fn is_session_ended(&self) -> bool {

@@ -9,7 +9,7 @@
 #[cfg(target_os = "linux")]
 mod console;
 mod core;
-mod logger;
+use pf_console_app::logger;
 #[cfg(target_os = "linux")]
 mod platform;
 mod services;

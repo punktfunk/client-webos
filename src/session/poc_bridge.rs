@@ -15,6 +15,8 @@ use std::rc::Rc;
 
 use cros_codecs::codec::h265::parser::{Nalu, NaluType, Parser, Pps, SliceHeader};
 
+use crate::session::stage::ResumeBridge;
+
 /// Bridges one anchor may take. Each costs a decode, and a keyframe is due long before this many.
 const MAX_BRIDGES: i64 = 32;
 
@@ -33,12 +35,12 @@ pub(super) struct PocBridge {
     /// POC of the last picture NDL took. `None` until an IDR sets it.
     poc: Option<i64>,
     /// Host index of that picture.
-    fed: u64,
+    fed: u32,
 }
 
-impl PocBridge {
+impl ResumeBridge for PocBridge {
     /// Run on every AU NDL took. Reads no further than the AU's first slice header.
-    pub(super) fn note_fed(&mut self, au: &[u8], index: u64) {
+    fn note_fed(&mut self, au: &[u8], index: u32) {
         self.fed = index;
         for (at, _) in au.windows(3).enumerate().filter(|(_, w)| *w == [0, 0, 1]) {
             let Some(nal) = au.get(at + 3..) else { return };
@@ -66,6 +68,17 @@ impl PocBridge {
         }
     }
 
+    /// The AUs to feed ahead of `anchor`, oldest first. Empty when it needs none, or when it has a
+    /// shape this can't rewrite, and then it goes in as it is.
+    fn bridges(&mut self, anchor: &[u8], index: u32) -> Vec<Vec<u8>> {
+        self.plan(anchor, index).unwrap_or_else(|why| {
+            tracing::warn!("no POC bridge for frame {index}: {why}");
+            Vec::new()
+        })
+    }
+}
+
+impl PocBridge {
     fn track(&mut self, nal: &[u8]) {
         let rbsp = unescape(&nal[..nal.len().min(SLICE_HEAD)]);
         let Some(prev) = self.poc else { return };
@@ -77,16 +90,7 @@ impl PocBridge {
         self.poc = Some(derive_poc(prev, i64::from(lsb), 1 << bits));
     }
 
-    /// The AUs to feed ahead of `anchor`, oldest first. Empty when it needs none, or when it has a
-    /// shape this can't rewrite, and then it goes in as it is.
-    pub(super) fn bridges(&mut self, anchor: &[u8], index: u64) -> Vec<Vec<u8>> {
-        self.plan(anchor, index).unwrap_or_else(|why| {
-            tracing::warn!("no POC bridge for frame {index}: {why}");
-            Vec::new()
-        })
-    }
-
-    fn plan(&mut self, anchor: &[u8], index: u64) -> Result<Vec<Vec<u8>>, &'static str> {
+    fn plan(&mut self, anchor: &[u8], index: u32) -> Result<Vec<Vec<u8>>, &'static str> {
         let Some(prev) = self.poc else { return Ok(Vec::new()) };
         let mut units = Vec::new();
         let mut cursor = Cursor::new(anchor);
@@ -112,7 +116,7 @@ impl PocBridge {
         let sps = &pps.sps;
         let bits = lsb_bits(&pps);
         let half = 1i64 << (bits - 1);
-        let frames = i64::try_from(index.saturating_sub(self.fed)).map_err(|_| "frame index jumped")?;
+        let frames = i64::from(index.saturating_sub(self.fed));
         let poc = derive_poc(prev + frames, i64::from(first.pic_order_cnt_lsb), half * 2);
         let gap = poc - prev;
         if gap <= half {
@@ -341,7 +345,7 @@ impl BitSink {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
     use super::*;
 
     // An AMF 1080p stream's parameter sets, and the head of its recovery anchor at POC 120:
@@ -357,20 +361,20 @@ pub(super) mod tests {
         0x71, 0x6d, 0x36, 0xeb, 0xb1, 0xd3, 0x6d, 0xd9, 0x19, 0x96, 0x61, 0x70, 0x2c, 0xcd, 0xca, 0xab, 0x7c, 0x21,
         0xa2, 0xe5, 0x07, 0xc1, 0x7b, 0xd2, 0x9e, 0x9e, 0x56, 0x11, 0xe0, 0xdb,
     ];
-    const ANCHOR_POC: u64 = 120;
+    const ANCHOR_POC: u32 = 120;
 
     fn annexb(nal: &[u8]) -> Vec<u8> {
         [&[0, 0, 0, 1], nal].concat()
     }
 
-    pub(in crate::session::stage) fn anchor_au() -> Vec<u8> {
+    fn anchor_au() -> Vec<u8> {
         annexb(ANCHOR)
     }
 
     /// A mirror whose last fed picture is at `poc`, with frame index equal to POC.
-    pub(in crate::session::stage) fn bridge_at(poc: i64) -> PocBridge {
+    fn bridge_at(poc: i64) -> PocBridge {
         let mut bridge = PocBridge::default();
-        bridge.note_fed(&[annexb(SPS), annexb(PPS)].concat(), poc as u64);
+        bridge.note_fed(&[annexb(SPS), annexb(PPS)].concat(), poc as u32);
         bridge.poc = Some(poc);
         bridge
     }
