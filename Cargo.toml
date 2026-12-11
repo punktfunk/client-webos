@@ -48,16 +48,16 @@ rustls = { version = "0.23", features = ["aws_lc_rs"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 # Same revision for shared types.
-punktfunk-core = { git = "https://git.unom.io/unom/punktfunk", rev = "f6273002cd8b0d1fbadf9536a86f3cd0ac322068", features = ["quic", "chacha-aws-lc-rs", "l10n"] }
-pf-client-core = { git = "https://git.unom.io/unom/punktfunk", rev = "f6273002cd8b0d1fbadf9536a86f3cd0ac322068", default-features = false, features = ["fetch"] }
+punktfunk-core = { git = "https://git.unom.io/unom/punktfunk", rev = "c32021ce3321e9297481a9303ac04f437301016b", features = ["quic", "chacha-aws-lc-rs", "l10n"] }
+pf-client-core = { git = "https://git.unom.io/unom/punktfunk", rev = "c32021ce3321e9297481a9303ac04f437301016b", default-features = false, features = ["fetch"] }
 # The words the kit and the core show; this client reads the `client` and `console` parts too.
-pf-l10n = { git = "https://git.unom.io/unom/punktfunk", rev = "f6273002cd8b0d1fbadf9536a86f3cd0ac322068", default-features = false, features = ["client", "console", "host"] }
-# The six files the consoles share, built from the local snapshot (see [patch] below).
-pf-console-app = { path = ".pf-branch/crates/client/pf-console-app" }
+pf-l10n = { git = "https://git.unom.io/unom/punktfunk", rev = "c32021ce3321e9297481a9303ac04f437301016b", default-features = false, features = ["client", "console", "host"] }
+# The program the consoles share.
+pf-console-app = { git = "https://git.unom.io/unom/punktfunk", rev = "c32021ce3321e9297481a9303ac04f437301016b" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-cros-codecs = { git = "https://git.unom.io/unom/punktfunk", rev = "f6273002cd8b0d1fbadf9536a86f3cd0ac322068" }
-pf-console-ui = { git = "https://git.unom.io/unom/punktfunk", rev = "f6273002cd8b0d1fbadf9536a86f3cd0ac322068", default-features = false, features = ["gl"] }
+cros-codecs = { git = "https://git.unom.io/unom/punktfunk", rev = "c32021ce3321e9297481a9303ac04f437301016b" }
+pf-console-ui = { git = "https://git.unom.io/unom/punktfunk", rev = "c32021ce3321e9297481a9303ac04f437301016b", default-features = false, features = ["gl"] }
 sdl3 = { version = "0.20", default-features = false }
 # Disable pkg-config: buildroot mangles the SDL prefix outside its sysroot.
 # build.rs supplies SDL3_PREFIX for direct linking.
@@ -66,15 +66,6 @@ opus = "0.4"
 libc = "0.2"
 # Keep default features/textlayout for the prebuilt Skia archive.
 skia-safe = { version = "0.158", features = ["gl", "textlayout"] }
-
-# Temporary: the main repo's branch is not pushed, so its crates come from a local snapshot.
-# A rev pin replaces this table before the branch is pushed.
-[patch."https://git.unom.io/unom/punktfunk"]
-punktfunk-core = { path = ".pf-branch/crates/core/punktfunk-core" }
-pf-client-core = { path = ".pf-branch/crates/client/pf-client-core" }
-pf-l10n = { path = ".pf-branch/l10n" }
-cros-codecs = { path = ".pf-branch/crates/codec/pf-bitstream/vendor/cros-codecs" }
-pf-console-ui = { path = ".pf-branch/crates/client/pf-console-ui" }
 
 [features]
 # Host tests build SDL3 from source; webOS links the prebuilt fork.
