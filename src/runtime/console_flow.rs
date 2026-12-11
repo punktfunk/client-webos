@@ -413,6 +413,8 @@ pub(super) fn run(
             }
             match joined.expect("connect thread panicked") {
                 Ok(connected) => {
+                    // The host list's Last connected order reads this stamp.
+                    service.connected(target.fingerprint);
                     reveal = Some(Reveal {
                         connected,
                         since: Instant::now(),
