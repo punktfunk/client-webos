@@ -65,6 +65,10 @@ jobs:
         with:
           version: 3
 
+      # Punktfunk's text census from the pinned checkout: English a person reads may only fall.
+      - name: Text census
+        run: sh scripts/l10n-census.sh --check
+
       - name: Lint (rustfmt + clippy)
         run: task lint
         env:
