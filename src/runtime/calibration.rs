@@ -450,7 +450,7 @@ fn draw(f: &Frame<'_>, cal: &Calibration) {
     // The glyph and the remote's key names stay as they are; only the verbs are messages.
     let hint = format!(
         "◀ ▶ {}   ·   OK {confirm}   ·   Back {}",
-        pf_l10n::console::console_hint_adjust(),
+        pf_l10n::common::common_adjust(),
         pf_l10n::common::common_cancel(),
     );
     text(&hint, left, y, hint_h, W::Regular, HINT_SIZE, f.ui.fg(0.5));
