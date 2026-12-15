@@ -75,7 +75,9 @@ mod real {
         .context("connect")?;
         println!(
             "connected: codec={} audio_ch={} resolved_bitrate_kbps={}",
-            client.codec, client.audio_channels, client.resolved_bitrate_kbps
+            client.codec.as_str(),
+            client.audio_channels,
+            client.resolved_bitrate_kbps
         );
 
         // Wait for the data plane to actually deliver before bursting: on this TV's Wi-Fi a NEW
