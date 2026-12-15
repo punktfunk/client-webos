@@ -136,7 +136,7 @@ impl Connected {
         if let Some(asked) = media.asked {
             return self.client.codec_refused() == 0 && asked.elapsed() < CODEC_ASK_WAIT;
         }
-        let codec = self.client.video_format().codec;
+        let codec = self.client.video_format().codec.bit();
         media.excluded |= codec;
         if let Err(e) = self.client.request_codec_change(media.excluded) {
             tracing::debug!("no codec ask: {e:#}");
@@ -306,7 +306,7 @@ fn dial(params: &ConnectParams, negotiated: &Negotiated) -> Result<NativeClient>
         // answers legacy is re-encoded (`session::audio`).
         audio_layout: punktfunk_core::audio::AudioLayout::Standard,
         video_codecs: negotiated.video_codecs,
-        preferred_codec: negotiated.preferred_codec,
+        preferred_codec: quic::CodecPreference::from_byte(negotiated.preferred_codec),
         display_hdr: negotiated.display_hdr,
         // See `store::Settings::cursor_capture` for the on/off split.
         client_caps: (if params.cursor_capture {
@@ -346,7 +346,7 @@ fn log_handshake(client: &NativeClient, negotiated: &Negotiated) {
         "connected: codec={} (offered=0x{:02x} preferred=0x{:02x}) \
          compositor={:?} audio_ch={} audio_layout={} color={:?} wire_budget_kbps={} \
          decode_latency={} caps=0x{:02x} fp={fp_hex}",
-        client.codec,
+        client.codec.as_str(),
         negotiated.video_codecs,
         negotiated.preferred_codec,
         client.resolved_compositor,

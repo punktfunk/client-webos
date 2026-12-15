@@ -202,8 +202,8 @@ fn load_player(client: &NativeClient, params: &MediaParams) -> Result<(Box<dyn V
     let resolved_mode = client.mode();
     let fps = resolved_mode.refresh_hz.max(1);
     let format = client.video_format();
-    let codec =
-        NdlCodec::from_wire(format.codec).with_context(|| format!("unsupported codec 0x{:02x}", format.codec))?;
+    let codec = NdlCodec::from_wire(format.codec.bit())
+        .with_context(|| format!("unsupported codec 0x{:02x}", format.codec.bit()))?;
     let app_id = crate::platform::webos::ndl::app_id();
     let (width, height) = (resolved_mode.width as i32, resolved_mode.height as i32);
     let player: Box<dyn VideoSink> = match device::ndl_generation() {
@@ -283,7 +283,7 @@ fn spawn_video_thread(
     present_priority: pf_client_core::trust::PresentPriority,
     route: AudioRoutePref,
 ) -> Result<std::thread::JoinHandle<()>> {
-    let hevc = client.video_format().codec == punktfunk_core::quic::CODEC_HEVC;
+    let hevc = client.video_format().codec == punktfunk_core::quic::Codec::H265;
     // Said for each load: on `false` the host answers a loss it cannot anchor with a keyframe.
     client.set_wave_heals(player.caps().wave_heals);
     let cfg = SinkConfig {

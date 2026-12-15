@@ -105,13 +105,11 @@ impl Stream {
             Event::GamepadRemoved { which, .. } => {
                 if let Some(mut slot) = cx.pads.remove(which) {
                     cx.pads.publish_routes(&self.pad_routes);
-                    // A dial tap's owed release would re-create the removed pad on the host.
-                    if self.tap_up.is_some_and(|(_, pad, _)| pad == slot.index) {
-                        self.tap_up = None;
-                    }
                     // An unplugged pad sends no releases: lift what the host holds, then
-                    // free the index so a replug or another pad can take it.
-                    live::flush_shortcuts(cx.connected, cx.settings, &mut slot);
+                    // free the index so a replug or another pad can take it. No edge stays
+                    // owed: one sent later would re-create the removed pad on the host.
+                    live::flush_shortcuts(cx.connected, cx.settings, &mut self.owed, &mut slot);
+                    live::send_all(cx.connected, self.owed.flush(Some(slot.index)));
                     slot.release_held(cx.connected);
                     cx.connected.send_input(&gamepad::remove_event(slot.index));
                     // Handing a vanished pad back can wait on a Bluetooth reply or a card
@@ -312,10 +310,7 @@ impl Stream {
                         self.pad_button(cx, id, bit, false);
                     }
                 }
-                Out::Fire(action, phase) => {
-                    let pad = cx.pads.get_mut(id).map_or(0, |slot| slot.index);
-                    self.pad_shortcut(cx, pad, &action, phase)?;
-                }
+                Out::Fire(action, phase) => self.pad_shortcut(cx, id, &action, phase)?,
             }
         }
         ControlFlow::Continue(())

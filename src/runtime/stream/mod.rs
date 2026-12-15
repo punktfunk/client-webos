@@ -488,8 +488,8 @@ struct Stream {
     focused: bool,
     /// Whether last tick already released for the open dialog.
     input_suspended: bool,
-    /// A dial tap of Guide or QAM still owes its release: `(bit, pad, due)`.
-    tap_up: Option<(u32, u8, Instant)>,
+    /// Guide and Quick Access edges the dial and the pad shortcuts still owe the host.
+    owed: pf_client_core::shortcuts::OwedEdges,
 
     // ---- the dial and the stop dialog ---------------------------------------------------------
     /// "Stop streaming?" — 0 = "Disconnect" focused, 1 = "Cancel" (default on open — safer).
