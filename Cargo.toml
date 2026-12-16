@@ -47,16 +47,16 @@ rustls = { version = "0.23", features = ["aws_lc_rs"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 # Same revision for shared types.
-punktfunk-core = { git = "https://git.unom.io/unom/punktfunk", rev = "cbf3df556df7fbf8434f79550e308a64f4d1edaa", features = ["quic", "chacha-aws-lc-rs", "l10n"] }
-pf-client-core = { git = "https://git.unom.io/unom/punktfunk", rev = "cbf3df556df7fbf8434f79550e308a64f4d1edaa", default-features = false, features = ["fetch"] }
+punktfunk-core = { git = "https://git.unom.io/unom/punktfunk", rev = "a46c840b87142a108d8471fc6ac5761845d44ef9", features = ["quic", "chacha-aws-lc-rs", "l10n"] }
+pf-client-core = { git = "https://git.unom.io/unom/punktfunk", rev = "a46c840b87142a108d8471fc6ac5761845d44ef9", default-features = false, features = ["fetch"] }
 # The words the kit and the core show; this client reads the `client` and `console` parts too.
-pf-l10n = { git = "https://git.unom.io/unom/punktfunk", rev = "cbf3df556df7fbf8434f79550e308a64f4d1edaa", default-features = false, features = ["client", "console", "host"] }
+pf-l10n = { git = "https://git.unom.io/unom/punktfunk", rev = "a46c840b87142a108d8471fc6ac5761845d44ef9", default-features = false, features = ["client", "console", "host"] }
 # The program the consoles share.
-pf-console-app = { git = "https://git.unom.io/unom/punktfunk", rev = "cbf3df556df7fbf8434f79550e308a64f4d1edaa" }
+pf-console-app = { git = "https://git.unom.io/unom/punktfunk", rev = "a46c840b87142a108d8471fc6ac5761845d44ef9" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-cros-codecs = { git = "https://git.unom.io/unom/punktfunk", rev = "cbf3df556df7fbf8434f79550e308a64f4d1edaa" }
-pf-console-ui = { git = "https://git.unom.io/unom/punktfunk", rev = "cbf3df556df7fbf8434f79550e308a64f4d1edaa", default-features = false, features = ["gl"] }
+cros-codecs = { git = "https://git.unom.io/unom/punktfunk", rev = "a46c840b87142a108d8471fc6ac5761845d44ef9" }
+pf-console-ui = { git = "https://git.unom.io/unom/punktfunk", rev = "a46c840b87142a108d8471fc6ac5761845d44ef9", default-features = false, features = ["gl"] }
 sdl3 = { version = "0.20", default-features = false }
 # Disable pkg-config: buildroot mangles the SDL prefix outside its sysroot.
 # build.rs supplies SDL3_PREFIX for direct linking.
