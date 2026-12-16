@@ -1,14 +1,16 @@
-//! A wired `DualSense`'s motion sensors, read off its hidraw node when the kernel publishes no
-//! motion node for it.
+//! A wired `DualSense`'s motion sensors and touchpad contacts, read off its hidraw node when the
+//! kernel publishes no motion or touchpad node for it.
 //!
-//! `hid-playstation` normally publishes the gyro and accelerometer as a node of their own, which
-//! [`super::evdev`] claims and forwards. Where a pad has no such node, the samples are still in
-//! every USB input report, and hidraw hands each report to every reader that has the node open,
-//! so reading it here takes nothing from SDL or the kernel's input path.
+//! `hid-playstation` normally publishes the gyro and accelerometer, and the touchpad, as nodes of
+//! their own, which [`super::evdev`] claims and forwards. Where a pad has no such nodes (a kernel
+//! older than the driver), both are still in every USB input report, and hidraw hands each report
+//! to every reader that has the node open, so reading it here takes nothing from SDL or the
+//! kernel's input path.
 //!
 //! The report carries raw counts. They are calibrated the way `hid-playstation` calibrates them,
 //! from the pad's own feature report `0x05`, then scaled to the wire's units — the same two steps
 //! the evdev route gets from the kernel and from [`super::evdev`]'s `Sensors` respectively.
+//! Touchpad contacts need no calibration: they are normalized from the pad's fixed 1920×1080 grid.
 
 use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +29,14 @@ const INPUT_REPORT_LEN: usize = 64;
 /// Offset of the first sensor axis in report `0x01`, report id included: three gyro then three
 /// accelerometer axes, little-endian `i16`.
 const SENSORS_AT: usize = 16;
+
+/// Offset of the two touch points in report `0x01`, report id included. Each is four bytes: a
+/// contact byte (bit 7 set while no finger is down), then 12-bit x and 12-bit y packed
+/// little-endian, as `hid-playstation`'s `dualsense_touch_point` reads them.
+const TOUCH_AT: usize = 33;
+/// The touchpad's grid, `hid-playstation`'s `DS_TOUCHPAD_WIDTH` / `_HEIGHT`.
+const TOUCH_WIDTH: u16 = 1920;
+const TOUCH_HEIGHT: u16 = 1080;
 
 /// The calibration feature report, and its length with the report id.
 const CALIBRATION_REPORT_ID: u8 = 0x05;
@@ -55,16 +65,38 @@ const POLL_MS: libc::c_int = 100;
 /// count. A pad with no `Uniq` counts any motion node with none, the conservative side of a
 /// match that cannot be told apart. An unreadable file reads as "no".
 pub fn has_motion_node(uniq: Option<&str>) -> bool {
-    std::fs::read_to_string("/proc/bus/input/devices").is_ok_and(|devices| motion_node_in(&devices, uniq))
+    has_node(uniq, MOTION_NODE)
 }
 
-fn motion_node_in(devices: &str, uniq: Option<&str>) -> bool {
+/// As [`has_motion_node`], for the touchpad node the evdev reader claims.
+pub fn has_touchpad_node(uniq: Option<&str>) -> bool {
+    has_node(uniq, TOUCHPAD_NODE)
+}
+
+/// The name suffixes `hid-playstation` gives a pad's motion and touchpad nodes. Matched with
+/// their case: the TV's own remote has a `TouchPad` node, with no `Uniq` either.
+const MOTION_NODE: &str = "Motion Sensors\"";
+const TOUCHPAD_NODE: &str = "Touchpad\"";
+
+fn has_node(uniq: Option<&str>, suffix: &str) -> bool {
+    std::fs::read_to_string("/proc/bus/input/devices").is_ok_and(|devices| node_in(&devices, uniq, suffix))
+}
+
+fn node_in(devices: &str, uniq: Option<&str>, suffix: &str) -> bool {
     proc_input::records(devices).any(|record| {
         record
             .lines()
-            .any(|l| l.trim().starts_with("N: Name=") && l.contains("Motion Sensors"))
+            .any(|l| l.trim().starts_with("N: Name=") && l.trim_end().ends_with(suffix))
             && proc_input::uniq(record).as_deref() == uniq
     })
+}
+
+/// What one reader forwards: motion when the pad has no motion node and answered its
+/// calibration, contacts when it has no touchpad node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lanes {
+    pub motion: bool,
+    pub touch: bool,
 }
 
 /// Per-axis calibration: gyro pitch/yaw/roll then accelerometer x/y/z, as the report orders them.
@@ -142,6 +174,75 @@ fn parse(report: &[u8]) -> Option<[i16; 6]> {
     }))
 }
 
+/// One touch point as report `0x01` carries it, on the pad's 1920×1080 grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Contact {
+    active: bool,
+    x: u16,
+    y: u16,
+}
+
+/// The two touch points out of a USB input report, or `None` for any other report.
+fn parse_touch(report: &[u8]) -> Option<[Contact; 2]> {
+    if report.len() < TOUCH_AT + 8 || report[0] != INPUT_REPORT_ID {
+        return None;
+    }
+    Some(std::array::from_fn(|i| {
+        let p = &report[TOUCH_AT + 4 * i..TOUCH_AT + 4 * i + 4];
+        Contact {
+            active: p[0] & 0x80 == 0,
+            x: u16::from(p[1]) | (u16::from(p[2] & 0x0f) << 8),
+            y: u16::from(p[2] >> 4) | (u16::from(p[3]) << 4),
+        }
+    }))
+}
+
+/// A grid coordinate on the wire's 0..=65535, clamped to the grid's last cell.
+fn to_wire(v: u16, size: u16) -> u16 {
+    let last = u32::from(size - 1);
+    (u32::from(v).min(last) * 65535 / last) as u16
+}
+
+/// The contacts the host currently believes are down, by finger, in wire units. Only a change is
+/// sent, so a resting finger costs no datagrams; a lift goes out once, where the finger last was.
+#[derive(Default)]
+struct Touches {
+    down: [Option<(u16, u16)>; 2],
+}
+
+impl Touches {
+    fn update(&mut self, contacts: [Contact; 2], pad: u8, send: &impl Fn(RichInput)) {
+        for (finger, (contact, down)) in contacts.iter().zip(&mut self.down).enumerate() {
+            let at = (to_wire(contact.x, TOUCH_WIDTH), to_wire(contact.y, TOUCH_HEIGHT));
+            let (active, (x, y)) = match (contact.active, *down) {
+                (true, Some(was)) if was == at => continue,
+                (true, _) => (true, at),
+                (false, Some(was)) => (false, was),
+                (false, None) => continue,
+            };
+            send(RichInput::Touchpad {
+                pad,
+                finger: finger as u8,
+                active,
+                x,
+                y,
+            });
+            *down = active.then_some((x, y));
+        }
+    }
+
+    /// Lifts every finger the host still holds down, so a reader that stops (an unplug, the
+    /// session ending) does not leave a contact stuck on the host's pad.
+    fn lift_all(&mut self, pad: u8, send: &impl Fn(RichInput)) {
+        let lifted = Contact {
+            active: false,
+            x: 0,
+            y: 0,
+        };
+        self.update([lifted; 2], pad, send);
+    }
+}
+
 /// A read-only descriptor, closed on drop.
 struct Fd(libc::c_int);
 
@@ -176,20 +277,24 @@ impl Drop for Fd {
     }
 }
 
-/// The thread that forwards one pad's motion samples. Dropping it stops and joins the thread.
+/// The thread that forwards one pad's motion samples and touchpad contacts. Dropping it stops and
+/// joins the thread.
 pub struct Reader {
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Reader {
-    /// Starts forwarding pad `pad`'s samples from the hidraw node at `path` through `send`, or
-    /// `None` when the thread does not start.
+    /// Starts forwarding pad `pad`'s `lanes` from the hidraw node at `path` through `send`, or
+    /// `None` when there is nothing to forward or the thread does not start.
     ///
     /// The thread opens the node and reads its calibration itself: that read is a USB round trip,
     /// and the caller is the stream loop. A pad that gives no calibration gets no gyro, since
-    /// uncalibrated counts would aim wrong and drift.
-    pub fn spawn(path: &str, pad: u8, send: impl Fn(RichInput) + Send + 'static) -> Option<Self> {
+    /// uncalibrated counts would aim wrong and drift; its contacts still go through.
+    pub fn spawn(path: &str, pad: u8, lanes: Lanes, send: impl Fn(RichInput) + Send + 'static) -> Option<Self> {
+        if !lanes.motion && !lanes.touch {
+            return None;
+        }
         let path = path.to_owned();
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
@@ -197,12 +302,25 @@ impl Reader {
             .name("ds5-sensors".into())
             .spawn(move || {
                 let Some(fd) = Fd::open(&path) else { return };
-                let Some(report) = fd.calibration() else {
-                    tracing::warn!("pad {pad}: no calibration from {path}; gyro not forwarded");
-                    return;
+                let calibration = if lanes.motion {
+                    let calibration = fd.calibration().map(|report| Calibration::from_report(&report));
+                    if calibration.is_none() {
+                        tracing::warn!("pad {pad}: no calibration from {path}; gyro not forwarded");
+                    }
+                    calibration
+                } else {
+                    None
                 };
-                tracing::info!("pad {pad}: motion sensors read off the pad's hidraw node ({path})");
-                read_loop(&fd, &Calibration::from_report(&report), pad, &flag, &send);
+                if calibration.is_none() && !lanes.touch {
+                    return;
+                }
+                if calibration.is_some() {
+                    tracing::info!("pad {pad}: motion sensors read off the pad's hidraw node ({path})");
+                }
+                if lanes.touch {
+                    tracing::info!("pad {pad}: touchpad read off the pad's hidraw node ({path})");
+                }
+                read_loop(&fd, calibration.as_ref(), lanes.touch, pad, &flag, &send);
             })
             .ok()?;
         Some(Self {
@@ -221,9 +339,19 @@ impl Drop for Reader {
     }
 }
 
-/// Reads reports until `stop` or the node goes away, sending the newest sample when it moved.
-fn read_loop(fd: &Fd, calibration: &Calibration, pad: u8, stop: &AtomicBool, send: &impl Fn(RichInput)) {
+/// Reads reports until `stop` or the node goes away, sending the newest motion sample when it
+/// moved and every contact change as it comes (a tap shorter than [`MIN_INTERVAL`] must not be
+/// lost, and the evdev route sends contacts per report too).
+fn read_loop(
+    fd: &Fd,
+    calibration: Option<&Calibration>,
+    touch: bool,
+    pad: u8,
+    stop: &AtomicBool,
+    send: &impl Fn(RichInput),
+) {
     let mut buf = [0u8; INPUT_REPORT_LEN];
+    let mut touches = Touches::default();
     let mut pending = None;
     let mut sent = None;
     let mut sent_at: Option<Instant> = None;
@@ -247,10 +375,24 @@ fn read_loop(fd: &Fd, calibration: &Calibration, pad: u8, stop: &AtomicBool, sen
         if pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
             break;
         }
-        if !drain(fd, &mut buf, &mut pending) {
+        let alive = drain(fd, &mut buf, |report| {
+            if calibration.is_some() {
+                if let Some(sample) = parse(report) {
+                    pending = Some(sample);
+                }
+            }
+            if touch {
+                if let Some(contacts) = parse_touch(report) {
+                    touches.update(contacts, pad, send);
+                }
+            }
+        });
+        if !alive {
             break;
         }
-        let Some(raw) = pending else { continue };
+        let (Some(calibration), Some(raw)) = (calibration, pending) else {
+            continue;
+        };
         let sample = calibration.apply(raw);
         if sent == Some(sample) {
             pending = None;
@@ -269,22 +411,19 @@ fn read_loop(fd: &Fd, calibration: &Calibration, pad: u8, stop: &AtomicBool, sen
         sent_at = Some(Instant::now());
         pending = None;
     }
-    tracing::info!("pad {pad}: hidraw motion reader stopped");
+    touches.lift_all(pad, send);
+    tracing::info!("pad {pad}: hidraw reader stopped");
 }
 
-/// Reads every queued report, keeping the newest raw sample in `pending`. `false` once the node
-/// is gone (an unplugged pad reads as an error other than "try again").
-fn drain(fd: &Fd, buf: &mut [u8; INPUT_REPORT_LEN], pending: &mut Option<[i16; 6]>) -> bool {
+/// Reads every queued report, handing each to `on_report` in order. `false` once the node is gone
+/// (an unplugged pad reads as an error other than "try again").
+fn drain(fd: &Fd, buf: &mut [u8; INPUT_REPORT_LEN], mut on_report: impl FnMut(&[u8])) -> bool {
     loop {
         // SAFETY: `buf` is a live local of the length passed; the descriptor is open.
         let n = unsafe { libc::read(fd.0, buf.as_mut_ptr().cast(), buf.len()) };
         match usize::try_from(n) {
             Ok(0) => return false,
-            Ok(len) => {
-                if let Some(sample) = parse(&buf[..len]) {
-                    *pending = Some(sample);
-                }
-            }
+            Ok(len) => on_report(&buf[..len]),
             Err(_) => {
                 let err = std::io::Error::last_os_error();
                 return matches!(
@@ -298,7 +437,125 @@ fn drain(fd: &Fd, buf: &mut [u8; INPUT_REPORT_LEN], pending: &mut Option<[i16; 6
 
 #[cfg(test)]
 mod tests {
-    use super::{motion_node_in, parse, Calibration, CALIBRATION_REPORT_LEN, INPUT_REPORT_LEN, SENSORS_AT};
+    use std::cell::RefCell;
+
+    use punktfunk_core::quic::RichInput;
+
+    use super::{
+        node_in, parse, parse_touch, Calibration, Contact, Touches, CALIBRATION_REPORT_LEN, INPUT_REPORT_LEN,
+        MOTION_NODE, SENSORS_AT, TOUCHPAD_NODE, TOUCH_AT,
+    };
+
+    fn motion_node_in(devices: &str, uniq: Option<&str>) -> bool {
+        node_in(devices, uniq, MOTION_NODE)
+    }
+
+    /// Packs one touch point the way the pad does: contact byte, then 12-bit x and y.
+    fn point(r: &mut [u8], i: usize, active: bool, x: u16, y: u16) {
+        let p = &mut r[TOUCH_AT + 4 * i..TOUCH_AT + 4 * i + 4];
+        p[0] = if active { 0x05 } else { 0x85 };
+        p[1] = (x & 0xff) as u8;
+        p[2] = ((x >> 8) & 0x0f) as u8 | (((y & 0x0f) as u8) << 4);
+        p[3] = (y >> 4) as u8;
+    }
+
+    fn touch(active: bool, x: u16, y: u16) -> Contact {
+        Contact { active, x, y }
+    }
+
+    /// What `update` sends, as `(finger, active, x, y)`.
+    fn sends(touches: &mut Touches, contacts: [Contact; 2]) -> Vec<(u8, bool, u16, u16)> {
+        let out = RefCell::new(Vec::new());
+        touches.update(contacts, 3, &|rich| match rich {
+            RichInput::Touchpad {
+                pad,
+                finger,
+                active,
+                x,
+                y,
+            } => {
+                assert_eq!(pad, 3, "contacts carry the reader's pad");
+                out.borrow_mut().push((finger, active, x, y));
+            }
+            _ => panic!("only contacts come out of the touchpad lane"),
+        });
+        out.into_inner()
+    }
+
+    #[test]
+    fn a_usb_input_report_yields_its_two_touch_points() {
+        let mut r = [0u8; INPUT_REPORT_LEN];
+        r[0] = 0x01;
+        point(&mut r, 0, true, 1919, 1079);
+        point(&mut r, 1, false, 0x0abc, 0x0123);
+        assert_eq!(
+            parse_touch(&r),
+            Some([touch(true, 1919, 1079), touch(false, 0x0abc, 0x0123)])
+        );
+        r[0] = 0x31;
+        assert_eq!(parse_touch(&r), None, "a Bluetooth-framed report is not this layout");
+        r[0] = 0x01;
+        assert_eq!(parse_touch(&r[..TOUCH_AT + 7]), None);
+    }
+
+    #[test]
+    fn contacts_span_the_wire_and_only_changes_are_sent() {
+        let mut touches = Touches::default();
+        let up = touch(false, 0, 0);
+        assert!(sends(&mut touches, [up, up]).is_empty(), "no finger, nothing sent");
+        assert_eq!(
+            sends(&mut touches, [touch(true, 0, 1079), up]),
+            [(0, true, 0, 65535)],
+            "the grid's corners are the wire's"
+        );
+        assert!(
+            sends(&mut touches, [touch(true, 0, 1079), up]).is_empty(),
+            "a resting finger costs nothing"
+        );
+        assert_eq!(
+            sends(&mut touches, [touch(true, 1919, 1079), touch(true, 2500, 0)]),
+            [(0, true, 65535, 65535), (1, true, 65535, 0)],
+            "a coordinate past the grid clamps to its edge"
+        );
+        assert_eq!(
+            sends(&mut touches, [touch(false, 7, 7), touch(true, 2500, 0)]),
+            [(0, false, 65535, 65535)],
+            "a lift lands where the finger last was"
+        );
+        assert!(
+            sends(&mut touches, [up, touch(true, 2500, 0)]).is_empty(),
+            "a lift is sent once, not per report"
+        );
+    }
+
+    #[test]
+    fn a_stopping_reader_lifts_what_the_host_holds() {
+        let mut touches = Touches::default();
+        sends(&mut touches, [touch(true, 960, 540), touch(false, 0, 0)]);
+        let out = RefCell::new(Vec::new());
+        touches.lift_all(0, &|rich| out.borrow_mut().push(rich));
+        let out = out.into_inner();
+        assert_eq!(out.len(), 1, "only the finger that was down");
+        let RichInput::Touchpad { finger, active, .. } = out[0] else {
+            panic!("a lift is a contact");
+        };
+        assert_eq!((finger, active), (0, false));
+    }
+
+    #[test]
+    fn only_this_pads_touchpad_node_counts_and_not_the_remotes() {
+        let devices = "I: Bus=0006 Vendor=9999 Product=9999\n\
+                       N: Name=\"LGE Smart Remote - TouchPad\"\n\
+                       U: Uniq=\n\
+                       \n\
+                       I: Bus=0003 Vendor=054c Product=0ce6\n\
+                       N: Name=\"DualSense Wireless Controller Touchpad\"\n\
+                       U: Uniq=aa:bb:cc:dd:ee:02\n";
+        assert!(!node_in(devices, None, TOUCHPAD_NODE), "the TV remote's TouchPad");
+        assert!(!node_in(devices, Some("aa:bb:cc:dd:ee:01"), TOUCHPAD_NODE));
+        assert!(node_in(devices, Some("aa:bb:cc:dd:ee:02"), TOUCHPAD_NODE));
+        assert!(!motion_node_in(devices, Some("aa:bb:cc:dd:ee:02")));
+    }
 
     /// A calibration report from a stock pad's typical values: gyro plus/minus a few counts off
     /// ±8,800 around a small bias for ±540 °/s, accelerometer ±8,192 around a small offset.
