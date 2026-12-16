@@ -202,17 +202,6 @@ pub struct ConnectParams {
     pub screen_wish: Option<quic::v2::hello::ScreenWish>,
 }
 
-/// One `quic::CODEC_*` bit, or 0 where the preference names no single codec.
-fn codec_bit(pref: CodecPref) -> u8 {
-    match pref {
-        CodecPref::Auto => 0,
-        CodecPref::PyroWave => quic::CODEC_PYROWAVE,
-        CodecPref::H264 => quic::CODEC_H264,
-        CodecPref::Hevc => quic::CODEC_HEVC,
-        CodecPref::Av1 => quic::CODEC_AV1,
-    }
-}
-
 /// What this client advertises on the wire, clamped to what the TV can actually decode.
 struct Negotiated {
     audio_channels: u8,
@@ -220,8 +209,8 @@ struct Negotiated {
     video_caps: u8,
     /// `quic::CODEC_*` bitfield: every codec this client can present.
     video_codecs: u8,
-    /// A single `quic::CODEC_*` bit, or 0 for auto.
-    preferred_codec: u8,
+    /// The player's codec, or none for auto.
+    preferred_codec: quic::CodecPreference,
     display_hdr: Option<quic::HdrMeta>,
 }
 
@@ -276,8 +265,13 @@ impl Negotiated {
                 },
             // Advertised decode set folded from the one codec list (`codec_prefs`) so the host's
             // precedence ladder can never auto-pick a path this client can't present.
-            video_codecs: codecs.iter().fold(0, |set, &pref| set | codec_bit(pref)),
-            preferred_codec: codec_bit(codec_pref),
+            video_codecs: codecs
+                .iter()
+                .filter_map(|pref| pref.codec())
+                .fold(0, |set, codec| set | codec.bit()),
+            preferred_codec: codec_pref
+                .codec()
+                .map_or(quic::CodecPreference::None, quic::CodecPreference::Known),
             // Core may replace this through `PUNKTFUNK_CLIENT_PEAK_NITS`; the host echoes that
             // effective volume on the metadata plane, so NDL converges after startup.
             display_hdr: hdr.then_some(params.display_hdr),
@@ -306,7 +300,7 @@ fn dial(params: &ConnectParams, negotiated: &Negotiated) -> Result<NativeClient>
         // answers legacy is re-encoded (`session::audio`).
         audio_layout: punktfunk_core::audio::AudioLayout::Standard,
         video_codecs: negotiated.video_codecs,
-        preferred_codec: quic::CodecPreference::from_byte(negotiated.preferred_codec),
+        preferred_codec: negotiated.preferred_codec,
         display_hdr: negotiated.display_hdr,
         // See `store::Settings::cursor_capture` for the on/off split.
         client_caps: (if params.cursor_capture {
@@ -348,7 +342,7 @@ fn log_handshake(client: &NativeClient, negotiated: &Negotiated) {
          decode_latency={} caps=0x{:02x} fp={fp_hex}",
         client.codec.as_str(),
         negotiated.video_codecs,
-        negotiated.preferred_codec,
+        negotiated.preferred_codec.bits(),
         client.resolved_compositor,
         client.audio_channels,
         client.audio_layout,
@@ -428,7 +422,12 @@ mod tests {
 
     #[test]
     fn av1_is_offered_only_beside_hevc() {
-        let set = |caps: VideoCaps| caps.codec_prefs().iter().fold(0, |s, &p| s | codec_bit(p));
+        let set = |caps: VideoCaps| {
+            caps.codec_prefs()
+                .iter()
+                .filter_map(|pref| pref.codec())
+                .fold(0, |set, codec| set | codec.bit())
+        };
         assert_eq!(
             set(VideoCaps::FULL),
             quic::CODEC_H264 | quic::CODEC_HEVC | quic::CODEC_AV1

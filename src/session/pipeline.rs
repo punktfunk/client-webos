@@ -202,7 +202,7 @@ fn load_player(client: &NativeClient, params: &MediaParams) -> Result<(Box<dyn V
     let resolved_mode = client.mode();
     let fps = resolved_mode.refresh_hz.max(1);
     let format = client.video_format();
-    let codec = NdlCodec::from_wire(format.codec.bit())
+    let codec = NdlCodec::from_codec(format.codec)
         .with_context(|| format!("unsupported codec 0x{:02x}", format.codec.bit()))?;
     let app_id = crate::platform::webos::ndl::app_id();
     let (width, height) = (resolved_mode.width as i32, resolved_mode.height as i32);
