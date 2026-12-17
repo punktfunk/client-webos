@@ -716,8 +716,8 @@ fn exit_plan(
     })
 }
 
-/// The pad as the shared synthesizer reads it: face buttons, shoulders, the left stick in wire
-/// units, and the d-pad.
+/// The pad as the shared synthesizer reads it: face buttons, shoulders, Start, the left stick in
+/// wire units, and the d-pad.
 fn pad_sample(slot: &pads::Slot) -> MenuSample {
     use sdl3::gamepad::{Axis, Button};
     let pad = &slot.pad;
@@ -730,6 +730,7 @@ fn pad_sample(slot: &pads::Slot) -> MenuSample {
             y,
             pad.button(Button::LeftShoulder),
             pad.button(Button::RightShoulder),
+            pad.button(Button::Start),
         ],
         lx: pad.axis(Axis::LeftX),
         // SDL already reports +y as down, which is what the synthesizer expects.
@@ -992,7 +993,7 @@ mod tests {
         let (mut nav, mut last, mut out, now) = (MenuNav::new(), None, Vec::new(), Instant::now());
         let idle = MenuSample::default();
         let b = MenuSample {
-            buttons: [false, true, false, false, false, false],
+            buttons: [false, true, false, false, false, false, false],
             ..MenuSample::default()
         };
         let held_b = PadReading {
