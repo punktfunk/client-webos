@@ -74,7 +74,10 @@ fn the_document() -> Persisted {
     settings.host_screen = "second".into();
     settings.set_gamepad_type(GamepadType::DualSense);
     settings.gamepad_forwarding = false;
-    settings.forward_pad = PAD_KEY.into();
+    // A retired setting: a save keeps it without a field for it.
+    settings
+        .extra
+        .insert(pf_client_core::settings::RETIRED_PIN.into(), PAD_KEY.into());
     settings.system_buttons = "forward".into();
     settings.guide_gesture = "off".into();
     settings.compositor = "hyprland".into();

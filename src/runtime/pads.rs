@@ -245,13 +245,13 @@ impl Pads {
         self.slots.iter().map(move |s| pf_client_core::menu_nav::PadInfo {
             name: s.pad.name().unwrap_or_default(),
             key: s.key(),
+            id: s.id.to_string(),
+            // The host's games see the wire index, so the card's number is that one.
+            number: Some(s.index + 1),
             pref: s.host_kind(setting).to_core(),
-            steam_virtual: false,
-            battery: None,
-            detail: format!("Player {}", s.index + 1),
             forwarded: true,
-            rumble: false,
             audio: s.is_dualsense(setting),
+            ..Default::default()
         })
     }
 
