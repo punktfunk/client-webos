@@ -1,4 +1,9 @@
-//! Carries NDL's POC across a recovery anchor.
+//! Carries NDL's POC across a recovery anchor, and keeps pictures NDL never got out of the
+//! reference sets it reads.
+//!
+//! A hold keeps the pictures behind a loss off NDL, and NVENC goes on naming them as current
+//! references, for as long as it marks every frame long-term. `PocWidener` leaves the one picture
+//! each slice predicts from current and drops what NDL never got. The picture decodes the same.
 //!
 //! NDL derives each picture's POC MSB from the picture fed before it. A hold feeds nothing, so an
 //! anchor more than half the lsb range past the last fed picture lands a wrap low: its long-term
@@ -14,6 +19,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use cros_codecs::codec::h265::parser::{Nalu, NaluType, Parser, Pps, SliceHeader};
+use pf_bitstream::h265::poc_widen::PocWidener;
 
 use crate::session::stage::ResumeBridge;
 
@@ -29,16 +35,37 @@ const PPS_NUT: u8 = 34;
 const SLICE_HEAD: usize = 16;
 
 /// What NDL's POC derivation holds, mirrored from every AU it takes.
-#[derive(Default)]
 pub(super) struct PocBridge {
     parser: Parser,
+    /// `None` once the stream has a shape it can't recode.
+    sets: Option<PocWidener>,
     /// POC of the last picture NDL took. `None` until an IDR sets it.
     poc: Option<i64>,
     /// Host index of that picture.
     fed: u32,
 }
 
+impl Default for PocBridge {
+    fn default() -> Self {
+        Self {
+            parser: Parser::default(),
+            sets: Some(PocWidener::keeping_count()),
+            poc: None,
+            fed: 0,
+        }
+    }
+}
+
 impl ResumeBridge for PocBridge {
+    fn recode(&mut self, au: &[u8]) -> Option<Vec<u8>> {
+        let recoded = self.sets.as_mut()?.widen(au);
+        if recoded.is_none() {
+            tracing::warn!("HEVC reference sets stay as the host coded them: unreadable stream");
+            self.sets = None;
+        }
+        recoded
+    }
+
     /// Run on every AU NDL took. Reads no further than the AU's first slice header.
     fn note_fed(&mut self, au: &[u8], index: u32) {
         self.fed = index;
@@ -398,6 +425,18 @@ mod tests {
             .map(|i| (header.used_by_curr_pic_lt[i], header.delta_poc_msb_cycle_lt[i]))
             .collect();
         (header.pic_order_cnt_lsb, entries)
+    }
+
+    /// Parameter sets and a set the mirror can't vouch for pass as they came. An unreadable
+    /// stream ends the recoding, and later AUs are fed untouched.
+    #[test]
+    fn recoding_stops_at_a_stream_it_cannot_read() {
+        let mut bridge = PocBridge::default();
+        let sets = [annexb(SPS), annexb(PPS)].concat();
+        assert_eq!(bridge.recode(&sets), Some(sets));
+        assert_eq!(bridge.recode(&anchor_au()), Some(anchor_au()));
+        assert_eq!(bridge.recode(&annexb(&[0x02, 0x01])), None);
+        assert_eq!(bridge.recode(&anchor_au()), None);
     }
 
     #[test]

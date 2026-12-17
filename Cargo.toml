@@ -56,6 +56,7 @@ pf-console-app = { git = "https://git.unom.io/unom/punktfunk", rev = "a46c840b87
 
 [target.'cfg(target_os = "linux")'.dependencies]
 cros-codecs = { git = "https://git.unom.io/unom/punktfunk", rev = "a46c840b87142a108d8471fc6ac5761845d44ef9" }
+pf-bitstream = { git = "https://git.unom.io/unom/punktfunk", rev = "a46c840b87142a108d8471fc6ac5761845d44ef9" }
 pf-console-ui = { git = "https://git.unom.io/unom/punktfunk", rev = "a46c840b87142a108d8471fc6ac5761845d44ef9", default-features = false, features = ["gl"] }
 sdl3 = { version = "0.20", default-features = false }
 # Disable pkg-config: buildroot mangles the SDL prefix outside its sysroot.
