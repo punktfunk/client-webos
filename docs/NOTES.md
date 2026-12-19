@@ -79,6 +79,10 @@ the NDL plane.
   nine frames on AMF's 4-bit lsb. `session::stage::poc_bridge` feeds copies of the anchor with POC
   and MSB cycles rewritten until the real one is in range. Feeding held AUs can't do this: the
   frames lost in the gap never arrived.
+- **NDL gets no reference set that names a picture it never had.** A hold keeps pictures off NDL, and
+  NVENC goes on naming them as current references: for 34 s in one capture, as long as it marks every
+  frame long-term. `poc_bridge` recodes the set through `pf_bitstream`'s `PocWidener`. ffmpeg shows
+  73 of 3,407 pictures of that capture as sent and all of them recoded.
 - ⚠ **Request keyframe only while SKIPPED, never before checking hold lift.** Resume frame restarts itself. Early check returned `NeedKeyframe` for already-fed AU, dropping pieces of resume keyframe on v2 (slice-progressive) — second freeze after recovery.
 - **Count on `Presented`, not arrival.** Otherwise fps overlay ticks through freezes and refused plays count as frames.
 - **Name hold only after 300ms** (`HOLD_TOAST_AFTER`, once per hold). RFI and startup probe loss clear inside round trip; rising-edge toast fires on every Wi-Fi session start.
