@@ -24,6 +24,9 @@ impl Stream {
         if mouse::is_touch_emulated(&event) {
             return ControlFlow::Continue(());
         }
+        if matches!(event, Event::GamepadButtonUp { .. }) {
+            self.pad_released = Some(now);
+        }
         // Which SDL events are the compositor's echo of input this app already read off
         // evdev. Owning the pointer node is the whole answer for buttons — it's decided
         // in `evdev` (Capture, and whether the keyboard shares the node), so it isn't

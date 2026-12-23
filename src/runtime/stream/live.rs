@@ -202,6 +202,7 @@ impl App {
             // video the instant the stream began.
             home_held: key_down(WEBOS_HOME_SCANCODE),
             exit_held: key_down(WEBOS_EXIT_SCANCODE),
+            pad_released: None,
             green_pressed: false,
             blue_pressed: false,
             yellow: Default::default(),
@@ -553,8 +554,15 @@ impl Stream {
             }
             self.buttons.release_held(|ev| cx.connected.send_input(ev));
         }
+        // Both edges are read every tick, whether or not they may act.
+        let exit = exit_gesture_fired(&mut self.exit_held);
+        let home = home_key_fired(&mut self.home_held);
+        let pad_made = (exit || home) && self.pad_made(cx, Instant::now());
+        if pad_made {
+            tracing::debug!("ignored a system key a pad button made: exit={exit} home={home}");
+        }
         // EXIT gesture (held Back) opens the dialog; a short tap is Esc (`events`).
-        if exit_gesture_fired(&mut self.exit_held) && !self.disconnect.is_open() {
+        if exit && !pad_made && !self.disconnect.is_open() {
             tracing::info!("EXIT gesture — opening disconnect dialog");
             self.disconnect.open(1, cx.fonts, cx.display);
         }
@@ -581,9 +589,17 @@ impl Stream {
             }
         }
         // Re-opens the webOS launcher; a long Back fires EXIT above, never this.
-        if home_key_fired(&mut self.home_held) {
+        if home && !pad_made {
             crate::platform::webos::luna::launch_home();
         }
+    }
+
+    /// Whether a Home or EXIT key that fired at `now` is a pad's: webOS types some pad buttons as
+    /// these. The remote gate cannot tell, since the TV makes a real EXIT out of a held Back and
+    /// no press on the remote's node carries its code.
+    fn pad_made(&self, cx: &Cx<'_>, now: Instant) -> bool {
+        let held = cx.pads.iter().any(|slot| slot.held_bits() != 0);
+        pad_key(held, self.pad_released, now)
     }
 
     /// The colour keys' actions, latched by the event arm, and the connection-issue toast.

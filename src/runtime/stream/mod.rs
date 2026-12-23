@@ -66,6 +66,8 @@ impl App {
         sdl3::hint::set("SDL_WEBOS_ACCESS_POLICY_KEYS_GUIDE", "true");
         // Suppress webOS's launcher ribbon popping over the foregrounded app.
         sdl3::hint::set("SDL_WEBOS_ACCESS_POLICY_RIBBON", "false");
+        // On webOS 26 a pad's View button opens the LG Gaming Portal over the app without this.
+        sdl3::hint::set("SDL_WEBOS_ACCESS_POLICY_KEYACTION_LAUNCH_APP", "false");
         // Magic Remote sleeps pointer after 5m; streams need it awake (remote IS the host mouse).
         // Set to 24h to make idle sleep a non-event. A webOS fork hint.
         sdl3::hint::set("SDL_WEBOS_CURSOR_SLEEP_TIME", "86400000");
@@ -478,6 +480,8 @@ struct Stream {
     /// Rising-edge polls, seeded from live key state — see [`App::stream`].
     home_held: bool,
     exit_held: bool,
+    /// When a pad button last came up, for [`Stream::pad_made`].
+    pad_released: Option<Instant>,
     /// Remote-key presses, set by the event arm and consumed once a tick. SDL3 gives the colour
     /// keys no scancode; state-array bits latch for the session (see `RemoteKey`).
     green_pressed: bool,

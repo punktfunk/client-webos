@@ -239,6 +239,12 @@ pub(super) fn home_key_fired(prev: &mut bool) -> bool {
     scancode_rising_edge(crate::platform::webos::input::WEBOS_HOME_SCANCODE, prev)
 }
 
+/// Whether a system key that fires at `now` came off a pad: one of its buttons is `held`, or came
+/// up at `released`, no longer ago than a remote press waits for its own key.
+pub(super) fn pad_key(held: bool, released: Option<Instant>, now: Instant) -> bool {
+    held || released.is_some_and(|at| now.duration_since(at) < RemoteGate::CLAIM_WINDOW)
+}
+
 #[cfg(test)]
 mod remote_gate_tests {
     use super::*;
@@ -255,6 +261,15 @@ mod remote_gate_tests {
     /// The remote's Back as SDL3 actually delivers it: nothing but `raw`.
     fn back_key(down: bool) -> Event {
         key(None, None, RemoteKey::Back as u16, down, false)
+    }
+
+    #[test]
+    fn a_system_key_is_the_pads_only_around_a_pad_button() {
+        let t = Instant::now();
+        assert!(pad_key(true, None, t));
+        assert!(pad_key(false, Some(t), t + Duration::from_millis(100)));
+        assert!(!pad_key(false, Some(t), t + Duration::from_millis(300)));
+        assert!(!pad_key(false, None, t));
     }
 
     #[test]
