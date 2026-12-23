@@ -194,6 +194,8 @@ const FEEDBACK_DRAIN_BUDGET: usize = 32;
 /// report, and nothing on this path could say whether the levels arrived that way or the pad's
 /// force feedback dropped the magnitude — so sample what is actually written to the motors.
 static RUMBLE_APPLIED: AtomicU32 = AtomicU32::new(0);
+/// The first level SDL refuses is logged, so a pad that never rumbles says why.
+static RUMBLE_REFUSED: std::sync::Once = std::sync::Once::new();
 
 impl Connected {
     /// Drains the host→client gamepad feedback planes (non-blocking) and applies them to the
@@ -260,7 +262,13 @@ impl Connected {
             }
             // SDL treats 0 as "until changed" not "stop now" — desired since the policy
             // engine sends explicit zeros to stop. Don't floor to avoid cutting held rumble short.
-            if slot.rumble() && slot.pad.set_rumble(cmd.low, cmd.high, cmd.backstop_ms).is_ok() {
+            let played = slot
+                .rumble()
+                .then(|| slot.pad.set_rumble(cmd.low, cmd.high, cmd.backstop_ms));
+            if let Some(Err(e)) = &played {
+                RUMBLE_REFUSED.call_once(|| tracing::warn!("rumble refused on pad {}: {e}", cmd.pad));
+            }
+            if matches!(played, Some(Ok(()))) {
                 slot.level = Some(((cmd.low, cmd.high) != (0, 0), Instant::now()));
                 let n = RUMBLE_APPLIED.fetch_add(1, Ordering::Relaxed) + 1;
                 if n == 1 || n % 30 == 0 {

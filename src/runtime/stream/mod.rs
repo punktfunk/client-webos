@@ -66,6 +66,8 @@ impl App {
         sdl3::hint::set("SDL_WEBOS_ACCESS_POLICY_KEYS_GUIDE", "true");
         // Suppress webOS's launcher ribbon popping over the foregrounded app.
         sdl3::hint::set("SDL_WEBOS_ACCESS_POLICY_RIBBON", "false");
+        // On webOS 26 a pad's View button opens the LG Gaming Portal over the app without this.
+        sdl3::hint::set("SDL_WEBOS_ACCESS_POLICY_KEYACTION_LAUNCH_APP", "false");
         // Magic Remote sleeps pointer after 5m; streams need it awake (remote IS the host mouse).
         // Set to 24h to make idle sleep a non-event. A webOS fork hint.
         sdl3::hint::set("SDL_WEBOS_CURSOR_SLEEP_TIME", "86400000");
@@ -74,7 +76,8 @@ impl App {
         sdl3::hint::set("SDL_TOUCH_MOUSE_EVENTS", "0");
         // Same for a pen: muting pen events does not stop SDL synthesizing clicks from one.
         sdl3::hint::set("SDL_PEN_MOUSE_EVENTS", "0");
-        // Keep Bluetooth PlayStation pads on their simple reports, SDL2's default. SDL3 defaults this to on.
+        // SDL3 defaults this to on, for every Bluetooth PlayStation pad from its first moment.
+        // `pads::Pads::add` sets it again for the pads that are attached.
         sdl3::hint::set("SDL_JOYSTICK_ENHANCED_REPORTS", "0");
         let sdl = sdl3::init().map_err(|e| anyhow::anyhow!("SDL_Init: {e}"))?;
         let video = sdl.video().map_err(|e| anyhow::anyhow!("SDL video subsystem: {e}"))?;
@@ -478,6 +481,8 @@ struct Stream {
     /// Rising-edge polls, seeded from live key state — see [`App::stream`].
     home_held: bool,
     exit_held: bool,
+    /// When a pad button last came up, for [`Stream::pad_made`].
+    pad_released: Option<Instant>,
     /// Remote-key presses, set by the event arm and consumed once a tick. SDL3 gives the colour
     /// keys no scancode; state-array bits latch for the session (see `RemoteKey`).
     green_pressed: bool,
