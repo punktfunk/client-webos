@@ -47,10 +47,10 @@ pub trait TvSettings {
     /// The one writer of the stored volume: the three measured fields move with the flag that
     /// says where they came from.
     fn set_hdr_display(&mut self, display: HdrDisplay, calibrated: bool);
-    /// What this TV adds to [`ConsoleSettings::clamp_to_caps`]: HDR needs HEVC or AV1, the
-    /// offload audio route needs NDL's audio plane, and the HDR volume sits on its sliders'
-    /// lattice. Run after every `store::load` and `shared::launch_settings`, so a profile
-    /// override cannot carry a pick this TV cannot present onto the wire.
+    /// What this TV adds to [`ConsoleSettings::clamp_to_caps`]: the offload audio route needs
+    /// NDL's audio plane, and the HDR volume sits on its sliders' lattice. Run after every
+    /// `store::load` and `shared::launch_settings`. HDR stays as the player set it, under an
+    /// H.264 pick too: the result is saved, and `session::connect` leaves HDR out of an H.264 ask.
     fn clamp_to_tv(&mut self);
 }
 
@@ -107,11 +107,6 @@ impl TvSettings for Settings {
     }
 
     fn clamp_to_tv(&mut self) {
-        if self.hdr_enabled && !self.codec_pref().allows_ten_bit() {
-            // Mirrors `session::connect`'s own gate: a session pinned to H.264 never resolves HDR.
-            tracing::info!("settings: HDR needs HEVC or AV1 — an explicit H.264 pick turns it off");
-            self.hdr_enabled = false;
-        }
         let route = self.audio_route();
         if !AudioRoutePref::available(crate::core::caps::video_caps()).contains(&route) {
             tracing::info!(
@@ -140,6 +135,16 @@ pub fn default_document() -> Settings {
 mod tests {
     use super::*;
     use crate::core::model::{CodecPref, GamepadType};
+
+    /// The menu loads through this clamp after every stream and saves what it returns.
+    #[test]
+    fn an_h264_pick_keeps_the_hdr_switch() {
+        let mut s = default_document();
+        s.hdr_enabled = true;
+        s.set_codec_pref(CodecPref::H264);
+        s.clamp_to_tv();
+        assert!(s.hdr_enabled);
+    }
 
     #[test]
     fn tv_rows_round_trip_under_their_prefix() {
