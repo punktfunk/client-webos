@@ -1,4 +1,4 @@
-//! Headless burst probe, run on the TV over SSH. One `ChaCha20` session asks the host for one
+//! Headless burst probe, run on the TV over SSH. One session asks the host for one
 //! burst and prints the warm-up, each poll and the result. The app's speed test is core's ramp
 //! (`pf_console_app::session::probe`); this sends the one rate and length it is given.
 //! Usage: pfprobe <host> <port> <cert.pem> <key.pem> <pin-hex-64> [`target_kbps`] [`duration_ms`]
