@@ -8,8 +8,9 @@ use std::sync::Arc;
 use pf_client_core::shortcuts::{Device, Engine, Shortcuts};
 
 use super::pads::{Pads, Slot};
+use crate::core::settings::TvSettings as _;
 use crate::platform::webos::dualsense::{self, Feedback, Link};
-use crate::platform::webos::{gamepad, hidraw_sensors, switch_pro, usb_audio};
+use crate::platform::webos::{gamepad, hidraw_sensors, pad_mic, switch_pro, usb_audio};
 use crate::services::join::{join_with_timeout, SHUTDOWN_JOIN_TIMEOUT};
 use crate::services::store::{GamepadType, Settings};
 use crate::session::pad_audio::{self, Envelope, Envelopes};
@@ -34,7 +35,9 @@ pub(super) const PAD_AXES: [sdl3::gamepad::Axis; 6] = [
 pub(super) struct Extras {
     pub(super) feedback: Option<Feedback>,
     pub(super) audio: Option<PadAudio>,
-    usb_audio: Option<UsbWriter>,
+    usb_audio: Option<UsbCardThread>,
+    /// A wired pad's microphone on the session's mic uplink.
+    mic: Option<UsbCardThread>,
     /// A wired pad's gyro and accelerometer, read off its hidraw node when it has no motion node.
     sensors: Option<hidraw_sensors::Reader>,
     pub(super) switch: Option<switch_pro::Rumble>,
@@ -43,7 +46,11 @@ pub(super) struct Extras {
 impl Extras {
     /// Whether dropping this has nothing to hand back.
     fn is_idle(&self) -> bool {
-        self.feedback.is_none() && self.usb_audio.is_none() && self.sensors.is_none() && self.switch.is_none()
+        self.feedback.is_none()
+            && self.usb_audio.is_none()
+            && self.mic.is_none()
+            && self.sensors.is_none()
+            && self.switch.is_none()
     }
 
     /// Hands this pad back before the caller takes it again, waiting — but never past
@@ -112,15 +119,16 @@ impl Drop for PadAudio {
     }
 }
 
-/// A wired pad's card writer, on its own stop so an unplug ends it mid-session.
-struct UsbWriter {
+/// A thread on a wired pad's card, playing or capturing, on its own stop so an unplug ends it
+/// mid-session.
+struct UsbCardThread {
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
-impl Drop for UsbWriter {
+impl Drop for UsbCardThread {
     fn drop(&mut self) {
-        // The writer blocks in `snd_pcm_writei`, so it wakes at most a chunk after the flag.
+        // The thread blocks in one card read or write, so it wakes at most a chunk after the flag.
         self.stop.store(true, Ordering::Relaxed);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -204,9 +212,30 @@ pub(super) fn bring_up(
             slot.extras.sensors =
                 hidraw_sensors::Reader::spawn(&path, slot.index, lanes, move |rich| input.send_rich(rich));
             slot.extras.feedback = Feedback::new_usb(node);
+            // Playback first: the pad's card can refuse a playback stream once capture holds it.
+            let playback = Arc::new(AtomicBool::new(false));
             if let (Some(envelope), Some(card)) = (envelope, card) {
                 let stop = Arc::new(AtomicBool::new(false));
-                slot.extras.usb_audio = usb_audio::spawn(envelope, stop.clone(), card, path).map(|thread| UsbWriter {
+                slot.extras.usb_audio = usb_audio::spawn(envelope, stop.clone(), card, path.clone(), playback.clone())
+                    .map(|thread| UsbCardThread {
+                        stop,
+                        thread: Some(thread),
+                    });
+            }
+            // The pad's microphone, on the same card, only while its own setting is on.
+            if let (Some(card), true) = (card, settings.pad_mic()) {
+                let stop = Arc::new(AtomicBool::new(false));
+                let playback = slot.extras.usb_audio.is_some().then_some(playback);
+                slot.extras.mic = pad_mic::spawn(
+                    connected.client.clone(),
+                    stop.clone(),
+                    card,
+                    path,
+                    slot.index,
+                    playback,
+                    super::window_focused,
+                )
+                .map(|thread| UsbCardThread {
                     stop,
                     thread: Some(thread),
                 });
