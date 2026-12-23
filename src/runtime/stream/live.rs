@@ -446,12 +446,14 @@ impl Stream {
                 height,
                 refresh_hz,
             } => {
+                // The dial's own rate is the one this session was dialled at, fraction and all.
                 let mode = punktfunk_core::config::Mode {
                     width,
                     height,
                     refresh_hz,
                     refresh_mhz: 0,
-                };
+                }
+                .stating(self.native_mode.refresh_mhz);
                 if let Err(e) = cx.connected.client.request_mode(mode) {
                     tracing::warn!("dial: mode request: {e}");
                 }

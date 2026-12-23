@@ -118,10 +118,11 @@ fn resolve_gamepad_type(mut settings: store::Settings, game_controller: &sdl3::G
 
 /// The mode to dial with: the document's explicit pick, or the panel where it says "Native"
 /// (`0`) or "Match window" — the two the desktop clients resolve to the monitor, and which the
-/// host refuses as a 0×0 request if passed through.
+/// host refuses as a 0×0 request if passed through. A Native rate is the panel's exact one,
+/// 59.94 Hz say; a picked rate is whole hertz.
 fn stream_mode(settings: &store::Settings, native: Mode) -> Mode {
     let explicit = !settings.match_window && settings.width != 0 && settings.height != 0;
-    Mode {
+    let whole = Mode {
         width: if explicit { settings.width } else { native.width },
         height: if explicit { settings.height } else { native.height },
         refresh_hz: if settings.refresh_hz == 0 {
@@ -130,6 +131,11 @@ fn stream_mode(settings: &store::Settings, native: Mode) -> Mode {
             settings.refresh_hz
         },
         refresh_mhz: 0,
+    };
+    if settings.refresh_hz == 0 {
+        whole.stating(native.refresh_mhz)
+    } else {
+        whole
     }
 }
 
@@ -163,7 +169,12 @@ fn spawn_connect(
                 let max = punktfunk_core::render_scale::max_dimension(&settings.codec);
                 mode = punktfunk_core::game_overrides::fit(mode, native, o, max);
             }
-            tracing::info!("requesting {}x{}@{}", mode.width, mode.height, mode.refresh_hz);
+            tracing::info!(
+                "requesting {}x{}@{}",
+                mode.width,
+                mode.height,
+                punktfunk_core::config::hz_label(mode.millihz())
+            );
             session::connect(
                 &session::ConnectParams {
                     host,
@@ -423,6 +434,16 @@ mod tests {
         for keep in ["core", "core.", "core.json", "core.12a", "score.1", "settings.json"] {
             assert!(!is_core_dump(keep), "{keep}");
         }
+    }
+
+    /// A 59.94 Hz panel is asked for as that under Native; a picked rate is whole hertz.
+    #[test]
+    fn a_native_rate_is_the_panels_exact_one() {
+        let panel = Mode::exact(3840, 2160, 59_940);
+        let mut s = store::Settings::default();
+        assert_eq!(stream_mode(&s, panel).millihz(), 59_940);
+        s.refresh_hz = 60;
+        assert_eq!(stream_mode(&s, panel).millihz(), 60_000);
     }
 
     /// "Native" (0) and "Match window" dial the panel; an explicit pick dials itself.
