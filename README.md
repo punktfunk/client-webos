@@ -66,10 +66,10 @@ This repo is only the webOS-specific client: a host for Punktfunk's shared contr
 - **Host power** — Wake-on-LAN starts a sleeping host from the TV, and a paired host that grants
   those rights can be put to sleep or shut down from its card.
 
-> **Controller advanced features need newer webOS version.** Haptics, triggers, speakers, touchpad, and
-> lightbar all rely on the kernel's `hid-playstation` driver, which LG ships only on webOS versions 10+.
-> On webOS 5.x (e.g. the CX) the pad still works as an *input*, but no feedback reaches it. The app
-> supports wired controller connection, which means that [DS5Dongle](https://github.com/awalol/DS5Dongle)
+> **Controller advanced features need newer webOS version.** Over Bluetooth, haptics, triggers, speakers,
+> touchpad and lightbar all rely on the kernel's `hid-playstation` driver, which LG ships only on webOS versions 10+.
+> On webOS 5.x (e.g. the CX) the pad still works as an *input*, but no feedback reaches it. A
+> DualSense connected by cable does not need the driver for its touchpad and motion, and [DS5Dongle](https://github.com/awalol/DS5Dongle)
 > connected to the TV can provide even better performance.
 
 ## Installing
