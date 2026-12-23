@@ -76,7 +76,8 @@ impl App {
         sdl3::hint::set("SDL_TOUCH_MOUSE_EVENTS", "0");
         // Same for a pen: muting pen events does not stop SDL synthesizing clicks from one.
         sdl3::hint::set("SDL_PEN_MOUSE_EVENTS", "0");
-        // Keep Bluetooth PlayStation pads on their simple reports, SDL2's default. SDL3 defaults this to on.
+        // SDL3 defaults this to on, for every Bluetooth PlayStation pad from its first moment.
+        // `pads::Pads::add` sets it again for the pads that are attached.
         sdl3::hint::set("SDL_JOYSTICK_ENHANCED_REPORTS", "0");
         let sdl = sdl3::init().map_err(|e| anyhow::anyhow!("SDL_Init: {e}"))?;
         let video = sdl.video().map_err(|e| anyhow::anyhow!("SDL video subsystem: {e}"))?;

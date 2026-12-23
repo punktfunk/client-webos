@@ -106,7 +106,26 @@ fn lowest_free_index(taken: &[u8]) -> Option<u8> {
     (0..punktfunk_core::input::MAX_PADS as u8).find(|i| !taken.contains(i))
 }
 
+/// `SDL_JOYSTICK_ENHANCED_REPORTS` for the attached pads. A Bluetooth `DualShock` 4 takes rumble
+/// only in enhanced mode, and `auto` switches it there on its first one. SDL applies the hint to
+/// every pad, and a `DualSense` must stay out of it: `dualsense.rs` writes that pad's reports,
+/// and SDL would write its own beside them.
+fn enhanced_reports(mut types: impl Iterator<Item = sdl3::gamepad::GamepadType>) -> &'static str {
+    if types.any(|t| t == sdl3::gamepad::GamepadType::PS5) {
+        "0"
+    } else {
+        "auto"
+    }
+}
+
 impl Pads {
+    /// Sets the report mode for the open pads and `joining`. SDL reads it as it opens a pad, so
+    /// this runs before the open.
+    fn set_report_mode(&self, joining: Option<sdl3::gamepad::GamepadType>) {
+        let types = self.slots.iter().map(|s| s.pad.r#type()).chain(joining);
+        sdl3::hint::set("SDL_JOYSTICK_ENHANCED_REPORTS", enhanced_reports(types));
+    }
+
     /// Opens pad `id`. `None` if remote, duplicate, table full, or open fails.
     pub(super) fn add(&mut self, subsystem: &sdl3::GamepadSubsystem, id: JoystickId) -> Option<&Slot> {
         if gamepad::is_remote_at(subsystem, id) {
@@ -122,6 +141,7 @@ impl Pads {
             tracing::warn!("gamepad slots full — controller not forwarded");
             return None;
         };
+        self.set_report_mode(Some(subsystem.type_for_id(id)));
         let pad = match subsystem.open(id) {
             Ok(pad) => pad,
             Err(e) => {
@@ -180,6 +200,7 @@ impl Pads {
             }
             attached
         });
+        self.set_report_mode(None);
         for id in subsystem.gamepads().unwrap_or_default() {
             self.add(subsystem, id);
         }
@@ -190,6 +211,7 @@ impl Pads {
     pub(super) fn remove(&mut self, id: JoystickId) -> Option<Slot> {
         let i = self.slots.iter().position(|s| s.id == id)?;
         let slot = self.slots.remove(i);
+        self.set_report_mode(None);
         // Wire indices are reused: the next pad on this one starts at full volume.
         punktfunk_core::audio::pad_mix::set_speaker_volume(slot.index, 100);
         tracing::info!("controller disconnected: pad {}", slot.index);
@@ -310,4 +332,16 @@ fn device_uniq(path: Option<&str>, serial: Option<&str>) -> Option<String> {
         _ => None,
     }
     .or_else(|| serial.and_then(crate::platform::webos::dualsense::mac_from_serial))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::enhanced_reports;
+    use sdl3::gamepad::GamepadType as T;
+
+    #[test]
+    fn a_dualsense_keeps_every_pad_out_of_enhanced_reports() {
+        assert_eq!(enhanced_reports([T::PS4, T::XboxOne].into_iter()), "auto");
+        assert_eq!(enhanced_reports([T::PS4, T::PS5].into_iter()), "0");
+    }
 }
