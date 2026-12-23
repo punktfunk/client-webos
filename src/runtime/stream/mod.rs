@@ -83,11 +83,8 @@ impl App {
             .map_err(|e| anyhow::anyhow!("SDL gamepad subsystem: {e}"))?;
         let sdl_audio = sdl.audio().map_err(|e| anyhow::anyhow!("SDL audio subsystem: {e}"))?;
         tracing::info!("SDL video subsystem up (driver: {})", video.current_video_driver());
-        // Once per thread. native_mode read from connect thread; both fork entries touch compositor.
-        crate::platform::webos::device::probe_panel();
 
-        // SDL3 hangs modes off a `Display` instead of a bare index, and reports the rate as a float
-        // (59.94 is no longer rounded to 60 — see `SDL_DisplayMode`'s numerator/denominator pair).
+        // The app plane's mode: its size is the window's, its rate what Native dials at 60 Hz.
         let display_mode = video
             .get_primary_display()
             .and_then(|display| display.get_mode())
@@ -98,6 +95,9 @@ impl App {
             display_mode.h,
             display_mode.refresh_rate
         );
+        // Here on the SDL thread: the fork's calls touch the compositor, and the connect thread
+        // reads what they found.
+        crate::platform::webos::device::probe_panel(display_mode.refresh_rate);
 
         // The stream clears to alpha 0 for NDL's punch-through plane, and the window's EGL config
         // carries no alpha channel by default — without this every transparent clear composites

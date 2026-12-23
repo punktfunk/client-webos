@@ -160,7 +160,7 @@ USB route in jail: **no `/dev/bus/usb`** (usbfs/libusb out), **`/dev/snd` rw** w
 
 ## Known platform limitations (don't retry)
 
-- **Panel refresh rate cannot be set.** `webosbrew/SDL-webOS` is read-only (`SDL_webOSGetRefreshRate`); no webOS set API exists. It and `SDL_webOSGetPanelResolution` are read once on the SDL thread by `device::probe_panel` — the resolution feeds `native_mode` (stock SDL reports the app plane as 1080p on a 4K set), the rate is logged only, since Native deliberately still dials 60.
+- **Panel refresh rate cannot be set.** `webosbrew/SDL-webOS` is read-only (`SDL_webOSGetRefreshRate`); no webOS set API exists. It and `SDL_webOSGetPanelResolution` are read once on the SDL thread by `device::probe_panel` — the resolution feeds `native_mode` (stock SDL reports the app plane as 1080p on a 4K set), the rate is a whole number from the TV's config and is logged only. Native dials the app plane's rate from SDL's display mode where that rounds to 60 (59.94 Hz stays 59.94), and 60 on anything faster.
 - **Magic Remote Back needs `SDL_WEBOS_ACCESS_POLICY_KEYS_BACK`** before window creation. Same for Home/Guide. Launcher ribbon needs `SDL_WEBOS_ACCESS_POLICY_RIBBON=false`.
 - **Access-policy hints are all-or-nothing,** latched at window creation; cannot scope to stream only.
 - **Held Back is the EXIT key (375); a short tap is ordinary Back.** Don't time it; webOS detects the long-press. Poll `WEBOS_EXIT_SCANCODE` (edge-detected), open dialog on rising edge. Short stays Esc/back-nav. Needs both `KEYS_EXIT` and `KEYS_BACK`, or gesture SIGTERMs app.
