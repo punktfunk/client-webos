@@ -42,6 +42,9 @@ struct App {
     /// The overlays' fonts: the kit's, the same faces every screen draws with.
     fonts: pf_console_ui::theme::Fonts,
     identity: (String, String),
+    /// Pairings that ended and are not saved yet. Each menu makes its own service, and the next
+    /// one saves what ended during a stream.
+    pairings: pf_console_app::service::Pairings,
     events: sdl3::EventPump,
     window: sdl3::video::Window,
     sdl_audio: sdl3::AudioSubsystem,
@@ -136,6 +139,7 @@ impl App {
             display: (display_mode.w as u32, display_mode.h as u32),
             fonts,
             identity,
+            pairings: pf_console_app::service::Pairings::default(),
             events,
             window,
             sdl_audio,
@@ -348,6 +352,7 @@ pub(super) fn run_inner() -> Result<()> {
                 first,
                 played,
                 streamed,
+                pairings: app.pairings.clone(),
             },
         )?;
         first = false;

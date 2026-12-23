@@ -45,6 +45,7 @@ pub(super) fn run(
         first,
         played,
         streamed,
+        pairings,
     } = opening;
     let state = crate::services::tv_store::load();
     let writer = Arc::new(StateWriter::spawn(state.clone()));
@@ -63,6 +64,7 @@ pub(super) fn run(
         browse: Some(Box::new(crate::services::discovery::MdnsBrowse::start())),
     };
     let mut service = Service::new(handles.clone(), store.clone(), identity.clone(), client);
+    service.pairings = pairings;
 
     let console_gl = bring_up(gl, window, true).context("console: GL host")?;
 
@@ -674,6 +676,8 @@ pub(super) struct Opening {
     pub played: Option<[u8; 32]>,
     /// The last host a connect reached.
     pub streamed: Option<[u8; 32]>,
+    /// The app's list of ended pairings, for this menu's service to save.
+    pub pairings: pf_console_app::service::Pairings,
 }
 
 /// Where Start in and the default host open the menu, the shared rule. A stream is raised only
