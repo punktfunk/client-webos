@@ -544,7 +544,7 @@ pub fn app_id() -> String {
 }
 
 /// Process-wide NDL teardown, after every decode session has dropped. Session exits reach it
-/// through [`defer_teardown`].
+/// through [`defer_teardown`]; a mid-stream reload calls it between its unload and its next load.
 pub fn quit() {
     if !INIT_DONE.swap(false, Ordering::SeqCst) {
         return;

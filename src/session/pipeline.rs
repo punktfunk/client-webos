@@ -139,8 +139,8 @@ impl MediaPipeline {
         self.reformat.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 
-    /// A load decodes one format at one size: this one unloads and settles, and a load for what
-    /// `first` opens takes over from that frame. The session, and the SDL audio, stay up.
+    /// A load decodes one format at one size: this one unloads and settles, NDL quits, and a load
+    /// for what `first` opens takes over from that frame. The session, and the SDL audio, stay up.
     pub(super) fn rebuild(
         self,
         first: Frame,
@@ -151,6 +151,8 @@ impl MediaPipeline {
         let unloads = self.unloads_at_load;
         anyhow::ensure!(self.join(), "a decode thread outlived its join");
         crate::platform::webos::ndl::settle_before_retry(unloads);
+        // As on a reconnect: a warm NDL breaks the next load, and the plane can keep its last picture.
+        crate::platform::webos::ndl::quit();
         Self::build(params, client, stats, Some(first))
     }
 
