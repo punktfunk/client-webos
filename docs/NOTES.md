@@ -126,7 +126,7 @@ Pad speaker/coils take Opus/s8-PCM over HID output (reports `0x32`/`0x36`/`0x39`
 
 **Sniff batches input too.** Pad input reaches kernel in ~77.5ms bursts (G5: ~10/s), presses wait for burst, taps shorter than burst arrive together. `platform::webos::pad_link` holds Bluetooth gamepads out of sniff for stream, returns to TV policy at end.
 
-**CX (webOS 5.6) names pads differently.** Kernel has no joydev, so no `jsN` handler; a pad is known by its `BTN_SOUTH` key bit. `Uniq` is the address byte-reversed, `Phys` has it in order. `sendData` refuses the reversed one with `106`, so a `106` there does not prove a missing HID write path.
+**CX (webOS 5.6) names pads differently.** Kernel has no joydev, so no `jsN` handler; a pad is known by its `BTN_SOUTH` key bit. `Uniq` is the address byte-reversed, `Phys` has it in order. `sendData` refuses the reversed one with `106`. To the right one it answers `returnValue:true`, but a DualSense shows nothing: trigger and lightbar `0x31` reports tried by hand over `sendData`, with a leading `0xA2`, and by writing `/dev/hidraw0`.
 
 **Different payloads:** `stopSniff` wants address; `startSniff` wants HCI parameters, refuses others with `errorCode 144` (schema error). Working shape:
 
