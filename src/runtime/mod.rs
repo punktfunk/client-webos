@@ -3,7 +3,8 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use punktfunk_core::config::{CompositorPref, Mode};
+use pf_client_core::settings::StreamSurface;
+use punktfunk_core::config::CompositorPref;
 
 use crate::core::model::ConnectTarget;
 use crate::core::settings::{ConsoleSettings, TvSettings};
@@ -116,29 +117,6 @@ fn resolve_gamepad_type(mut settings: store::Settings, game_controller: &sdl3::G
     settings
 }
 
-/// The mode to dial with: the document's explicit pick, or the panel where it says "Native"
-/// (`0`) or "Match window" — the two the desktop clients resolve to the monitor, and which the
-/// host refuses as a 0×0 request if passed through. A Native rate is the panel's exact one,
-/// 59.94 Hz say; a picked rate is whole hertz.
-fn stream_mode(settings: &store::Settings, native: Mode) -> Mode {
-    let explicit = !settings.match_window && settings.width != 0 && settings.height != 0;
-    let whole = Mode {
-        width: if explicit { settings.width } else { native.width },
-        height: if explicit { settings.height } else { native.height },
-        refresh_hz: if settings.refresh_hz == 0 {
-            native.refresh_hz
-        } else {
-            settings.refresh_hz
-        },
-        refresh_mhz: 0,
-    };
-    if settings.refresh_hz == 0 {
-        whole.stating(native.refresh_mhz)
-    } else {
-        whole
-    }
-}
-
 /// Start the connect on its own thread. The caller joins it once `PendingConnect::is_finished`
 /// says so (the console keeps its Connecting card up meanwhile; a reconnect polls it in
 /// `stream::wait_on`).
@@ -163,7 +141,7 @@ fn spawn_connect(
         .name("punktfunk-webos-connect".into())
         .spawn(move || {
             let native = crate::platform::webos::device::native_mode();
-            let mut mode = stream_mode(&settings, native);
+            let mut mode = settings.stream_mode(native, StreamSurface::Output);
             // The host's size and rate for the title, fitted to the panel.
             if let Some(o) = &overrides {
                 let max = punktfunk_core::render_scale::max_dimension(&settings.codec);
@@ -427,6 +405,7 @@ use stream::run_inner;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use punktfunk_core::config::Mode;
 
     #[test]
     fn only_kernel_dumps_are_swept() {
@@ -436,41 +415,53 @@ mod tests {
         }
     }
 
-    /// A 59.94 Hz panel is asked for as that under Native; a picked rate is whole hertz.
+    /// What this TV asks a host for: the panel where the document says Native (`0`) on either axis
+    /// or Match window, else the picked size as it stands. A Native rate is the panel's exact one.
     #[test]
-    fn a_native_rate_is_the_panels_exact_one() {
-        let panel = Mode::exact(3840, 2160, 59_940);
-        let mut s = store::Settings::default();
-        assert_eq!(stream_mode(&s, panel).millihz(), 59_940);
-        s.refresh_hz = 60;
-        assert_eq!(stream_mode(&s, panel).millihz(), 60_000);
-    }
-
-    /// "Native" (0) and "Match window" dial the panel; an explicit pick dials itself.
-    #[test]
-    fn a_native_mode_dials_the_panel() {
-        let panel = Mode {
-            width: 3840,
-            height: 2160,
-            refresh_hz: 60,
-            refresh_mhz: 0,
-        };
-        let mut s = store::Settings::default();
-        assert_eq!(stream_mode(&s, panel), panel, "the document's default is Native");
-        s.match_window = true;
-        s.width = 1280;
-        assert_eq!(stream_mode(&s, panel), panel);
-        s.match_window = false;
-        s.height = 720;
-        s.refresh_hz = 120;
+    fn a_tv_asks_for_its_panel_or_the_picked_mode() {
+        const UHD: Mode = Mode::exact(3840, 2160, 60_000);
+        const NTSC: Mode = Mode::exact(3840, 2160, 59_940);
+        const HD: Mode = Mode::exact(1920, 1080, 60_000);
+        // The row, the stored size and rate, match_window, render scale, codec, the panel, the
+        // mode asked for.
+        #[rustfmt::skip]
+        let rows = [
+            ("native", (0, 0, 0), false, 1.0, "auto", UHD, (3840, 2160, 60_000)),
+            ("native 1080p", (0, 0, 0), false, 1.0, "auto", HD, (1920, 1080, 60_000)),
+            ("native 59.94 Hz", (0, 0, 0), false, 1.0, "auto", NTSC, (3840, 2160, 59_940)),
+            ("width native", (0, 720, 0), false, 1.0, "auto", UHD, (3840, 2160, 60_000)),
+            ("height native", (1280, 0, 0), false, 1.0, "auto", UHD, (3840, 2160, 60_000)),
+            ("match window", (0, 0, 0), true, 1.0, "auto", NTSC, (3840, 2160, 59_940)),
+            ("match window over a size", (1280, 720, 0), true, 1.0, "auto", UHD, (3840, 2160, 60_000)),
+            ("match window, picked rate", (1280, 720, 120), true, 1.0, "auto", UHD, (3840, 2160, 120_000)),
+            ("a size", (1280, 720, 0), false, 1.0, "auto", NTSC, (1280, 720, 59_940)),
+            ("a size and rate", (1280, 720, 120), false, 1.0, "auto", UHD, (1280, 720, 120_000)),
+            ("a size over the panel", (3840, 2160, 0), false, 1.0, "auto", HD, (3840, 2160, 60_000)),
+            ("picked 60 Hz", (0, 0, 60), false, 1.0, "auto", NTSC, (3840, 2160, 60_000)),
+            ("picked 120 Hz", (0, 0, 120), false, 1.0, "auto", NTSC, (3840, 2160, 120_000)),
+            ("half scale", (0, 0, 0), false, 0.5, "auto", UHD, (3840, 2160, 60_000)),
+            ("scale over a size", (1920, 1080, 0), false, 2.0, "h264", UHD, (1920, 1080, 60_000)),
+            ("size past the codec limit", (5120, 2880, 0), false, 1.0, "h264", UHD, (5120, 2880, 60_000)),
+            ("odd size", (1367, 769, 0), false, 1.0, "auto", UHD, (1367, 769, 60_000)),
+        ];
+        let fresh = store::Settings::default();
         assert_eq!(
-            stream_mode(&s, panel),
-            Mode {
-                width: 1280,
-                height: 720,
-                refresh_hz: 120,
-                refresh_mhz: 0,
-            }
+            fresh.stream_mode(UHD, StreamSurface::Output),
+            UHD,
+            "a new document is Native"
         );
+        for (name, (width, height, refresh_hz), match_window, render_scale, codec, panel, want) in rows {
+            let settings = store::Settings {
+                width,
+                height,
+                refresh_hz,
+                match_window,
+                render_scale,
+                codec: codec.into(),
+                ..store::Settings::default()
+            };
+            let asked = settings.stream_mode(panel, StreamSurface::Output);
+            assert_eq!(asked, Mode::exact(want.0, want.1, want.2), "{name}");
+        }
     }
 }
