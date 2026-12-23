@@ -192,12 +192,17 @@ pub(super) fn bring_up(
         Some(Link::Usb(node)) => {
             let path = node.path.clone();
             tracing::info!("pad {}: DualSense over USB ({path})", slot.index);
-            // The evdev reader forwards this pad's motion node when the kernel publishes one.
-            if !hidraw_sensors::has_motion_node(node.uniq().as_deref()) {
-                let input = connected.input();
-                slot.extras.sensors =
-                    hidraw_sensors::Reader::spawn(&path, slot.index, move |rich| input.send_rich(rich));
-            }
+            // The evdev reader forwards this pad's motion and touchpad nodes when the kernel
+            // publishes them; hidraw covers whichever it does not.
+            // A kernel before 5.6 has no `Uniq` query on hidraw, so the pad's own is the fallback.
+            let uniq = node.uniq().or_else(|| slot.uniq.clone());
+            let lanes = hidraw_sensors::Lanes {
+                motion: !hidraw_sensors::has_motion_node(uniq.as_deref()),
+                touch: !hidraw_sensors::has_touchpad_node(uniq.as_deref()),
+            };
+            let input = connected.input();
+            slot.extras.sensors =
+                hidraw_sensors::Reader::spawn(&path, slot.index, lanes, move |rich| input.send_rich(rich));
             slot.extras.feedback = Feedback::new_usb(node);
             if let (Some(envelope), Some(card)) = (envelope, card) {
                 let stop = Arc::new(AtomicBool::new(false));
