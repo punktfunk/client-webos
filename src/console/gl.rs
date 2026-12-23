@@ -143,9 +143,9 @@ impl ConsoleGl {
         Ok(surface)
     }
 
-    /// SDL still owns the swap.
+    /// SDL still owns the swap. A failed flush loses only this frame, so its error is dropped.
     pub(crate) fn flush(&mut self) {
-        self.context.flush_and_submit();
+        let _ = self.context.flush_and_submit();
     }
 
     /// Hand the covers and glyph atlases back before a stream takes the GPU. The context and

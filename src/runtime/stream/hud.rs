@@ -8,6 +8,7 @@
 use super::*;
 use punktfunk_core::hud::{self as core_hud, Extra, HudCorner, HudLine, Role, StatsSnapshot, StatsVerbosity};
 use punktfunk_core::quic::v2::hello::{RoleEcho, ScreenEcho, ScreenWish};
+use punktfunk_core::quic::LaunchOutcome;
 
 /// One frame of the dial's animation. The loop runs every 2 ms; the ring needs no more than 60 Hz.
 const RING_FRAME: Duration = Duration::from_millis(16);
@@ -49,6 +50,8 @@ pub(super) struct Hud {
     /// and whether it has been announced — see [`HOLD_TOAST_AFTER`].
     hold_since: Option<Instant>,
     hold_toasted: bool,
+    /// The host's last launch verdict the toast read ([`launch_line`]).
+    launch_told: Option<LaunchOutcome>,
     /// Catches the last overlay's fade-out edge so the canvas gets wiped once; the stats and
     /// log cards redraw at their own slower cadence. Also set by a wipe that could not draw.
     was_active: bool,
@@ -98,6 +101,7 @@ impl Hud {
             exit_hint_at: settings.exit_hint.then(Instant::now),
             hold_since: None,
             hold_toasted: false,
+            launch_told: None,
             was_active,
             last: None,
             warned,
@@ -148,6 +152,16 @@ impl Hud {
         } else {
             self.hold_since = None;
             self.hold_toasted = false;
+        }
+    }
+
+    /// The host's line for a launch it refused or could not start, once per verdict. A game the
+    /// player got says nothing.
+    pub(super) fn note_launch(&mut self, now: Option<LaunchOutcome>) {
+        if let Some(line) = launch_line(&mut self.launch_told, now) {
+            tracing::info!("stream: launch notice: {line}");
+            self.notif.show(line);
+            self.redraw_now();
         }
     }
 
@@ -250,6 +264,16 @@ impl Hud {
         );
         self.drawn(frame);
     }
+}
+
+/// The line a launch verdict owes the player, once per verdict: `told` is the last one read.
+/// `None` for a verdict already told, and for a game the player got.
+fn launch_line(told: &mut Option<LaunchOutcome>, now: Option<LaunchOutcome>) -> Option<String> {
+    if now.is_none() || now == *told {
+        return None;
+    }
+    *told = now;
+    told.as_ref().and_then(pf_client_core::host_text::launch_notice)
 }
 
 /// The one line a stream owes about its screen at start: that it is another device's, else why
@@ -381,5 +405,22 @@ mod tests {
             screen_line(true, second, echo(RoleReason::NotAllowed)).as_deref(),
             Some(pf_l10n::client::notice_shared_screen())
         );
+    }
+
+    /// A host that refused the game says so over the picture, once; a game the player got says
+    /// nothing.
+    #[test]
+    fn a_refused_launch_is_said_once() {
+        use punktfunk_core::quic::LaunchOutcomeKind;
+        let refused = LaunchOutcome::new(LaunchOutcomeKind::Refused, "Quail is already running.");
+        let mut told = None;
+        assert_eq!(
+            launch_line(&mut told, Some(refused.clone())).as_deref(),
+            Some("Quail is already running.")
+        );
+        assert_eq!(launch_line(&mut told, Some(refused)), None, "once");
+        assert_eq!(launch_line(&mut told, None), None);
+        let started = LaunchOutcome::new(LaunchOutcomeKind::Spawned, "");
+        assert_eq!(launch_line(&mut None, Some(started)), None);
     }
 }

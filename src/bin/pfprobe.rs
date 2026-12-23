@@ -1,4 +1,6 @@
-//! Headless speed probe CLI (mirrors `session::probe::run_speed_probe`). Run on-device over SSH to test connection.
+//! Headless burst probe, run on the TV over SSH. One `ChaCha20` session asks the host for one
+//! burst and prints the warm-up, each poll and the result. The app's speed test is core's ramp
+//! (`pf_console_app::session::probe`); this sends the one rate and length it is given.
 //! Usage: pfprobe <host> <port> <cert.pem> <key.pem> <pin-hex-64> [`target_kbps`] [`duration_ms`]
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -78,7 +80,9 @@ mod real {
         .context("connect")?;
         println!(
             "connected: codec={} audio_ch={} resolved_bitrate_kbps={}",
-            client.codec, client.audio_channels, client.resolved_bitrate_kbps
+            client.codec.as_str(),
+            client.audio_channels,
+            client.resolved_bitrate_kbps
         );
 
         // Wait for the data plane to actually deliver before bursting: on this TV's Wi-Fi a NEW

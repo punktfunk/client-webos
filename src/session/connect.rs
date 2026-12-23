@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use punktfunk_core::client::NativeClient;
+use punktfunk_core::client::{NativeClient, PqPin};
 use punktfunk_core::config::{CompositorPref, Mode};
 use punktfunk_core::quic;
 
@@ -27,6 +27,8 @@ pub struct ConnectAttempt(std::sync::Mutex<AttemptState>);
 struct AttemptState {
     cancelled: bool,
     media_started: bool,
+    /// What the dial changed of the host's ML-DSA-87 pin, kept whether or not media came up.
+    pq_pin: Option<PqPin>,
 }
 
 impl ConnectAttempt {
@@ -36,6 +38,11 @@ impl ConnectAttempt {
         // Network-only attempts cannot enter media after cancellation. Once media starts,
         // retain exclusion until cleanup; a timer cannot safely revoke NDL ownership.
         state.media_started.then(crate::platform::webos::ndl::suspend_loads)
+    }
+
+    /// What this attempt's dial changed of the host's ML-DSA-87 pin, once it has dialled.
+    pub fn pq_pin(&self) -> Option<PqPin> {
+        self.0.lock().expect("connect attempt poisoned").pq_pin
     }
 
     fn enter_media(&self) -> Result<()> {
@@ -56,7 +63,7 @@ pub struct Connected {
     media: Mutex<Media>,
     /// Where this session's audio actually ended up — the preference, resolved against what the
     /// load produced.
-    pub audio_route: crate::services::store::AudioRoutePref,
+    pub audio_route: crate::core::model::AudioRoutePref,
 }
 
 /// The session's decode pipeline and what its next load needs.
@@ -96,15 +103,15 @@ impl Connected {
     }
 
     /// Keeps NDL decoding across the host's format changes; the stream loop calls it every tick.
-    /// Reloads on a frame in a new format, and asks the host for another codec when the decoder
-    /// dies. `false` once the decoder is gone with nothing left to ask for.
+    /// Reloads on a frame in a new format or picture size, and asks the host for another codec
+    /// when the decoder dies. `false` once the decoder is gone with nothing left to ask for.
     pub fn tend_media(&self) -> bool {
         let mut media = self.media.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(reformat) = media.pipeline.as_ref().map(MediaPipeline::take_reformat) else {
             return false;
         };
         if let Some(first) = reformat {
-            tracing::info!(format = ?first.new_format, "the host changed the stream format — reloading NDL");
+            tracing::info!(format = ?first.new_format, "the stream's format or size changed — reloading NDL");
             let old = media.pipeline.take().expect("the pipeline was just read");
             match old.rebuild(first, &media.params, &self.client, &self.stats) {
                 Ok((pipeline, route)) => {
@@ -129,7 +136,7 @@ impl Connected {
         if let Some(asked) = media.asked {
             return self.client.codec_refused() == 0 && asked.elapsed() < CODEC_ASK_WAIT;
         }
-        let codec = self.client.video_format().codec;
+        let codec = self.client.video_format().codec.bit();
         media.excluded |= codec;
         if let Err(e) = self.client.request_codec_change(media.excluded) {
             tracing::debug!("no codec ask: {e:#}");
@@ -168,6 +175,11 @@ pub struct ConnectParams {
     pub identity: (String, String),
     /// Trusted host fingerprint from a prior pairing; `None` = trust-on-first-use.
     pub pin: Option<[u8; 32]>,
+    /// The host's ML-DSA-87 pin its record holds.
+    pub pq: Option<PqPin>,
+    /// Whether the dial offers this TV's ML-DSA-87 identity, or dials on it once the host holds
+    /// it: only when a saved record names the host, so the pin the host answers with is kept.
+    pub offer_pq: bool,
     /// Game/app handle for the host to launch once the session is up.
     pub launch: Option<String>,
     /// Handshake budget.
@@ -180,7 +192,7 @@ pub struct ConnectParams {
     /// Pad-audio render bits (`session::pad_audio::CAP_*`); non-zero advertises
     /// `CLIENT_CAP_PAD_AUDIO`. The per-pad declaration rides the arrival, not the handshake.
     pub pad_audio_caps: u8,
-    pub audio_route: crate::services::store::AudioRoutePref,
+    pub audio_route: crate::core::model::AudioRoutePref,
     pub present_priority: pf_client_core::trust::PresentPriority,
     /// The panel volume advertised to the host and used until host metadata arrives.
     pub display_hdr: quic::HdrMeta,
@@ -190,16 +202,6 @@ pub struct ConnectParams {
     pub screen_wish: Option<quic::v2::hello::ScreenWish>,
 }
 
-/// One `quic::CODEC_*` bit, or 0 where the preference names no single codec.
-fn codec_bit(pref: CodecPref) -> u8 {
-    match pref {
-        CodecPref::Auto => 0,
-        CodecPref::H264 => quic::CODEC_H264,
-        CodecPref::Hevc => quic::CODEC_HEVC,
-        CodecPref::Av1 => quic::CODEC_AV1,
-    }
-}
-
 /// What this client advertises on the wire, clamped to what the TV can actually decode.
 struct Negotiated {
     audio_channels: u8,
@@ -207,8 +209,8 @@ struct Negotiated {
     video_caps: u8,
     /// `quic::CODEC_*` bitfield: every codec this client can present.
     video_codecs: u8,
-    /// A single `quic::CODEC_*` bit, or 0 for auto.
-    preferred_codec: u8,
+    /// The player's codec, or none for auto.
+    preferred_codec: quic::CodecPreference,
     display_hdr: Option<quic::HdrMeta>,
 }
 
@@ -248,7 +250,7 @@ impl Negotiated {
         let hdr = params.hdr_enabled && caps.hdr && codec_pref.allows_ten_bit();
         // Same codec rule as HDR. NDL decodes Main10 from the SPS, and HDR metadata keys on the
         // host's colour, not the depth, so an SDR Main10 stream never flips the panel.
-        let ten_bit_sdr = params.ten_bit_sdr && caps.h265 && codec_pref.allows_ten_bit();
+        let ten_bit_sdr = params.ten_bit_sdr && caps.ten_bit && codec_pref.allows_ten_bit();
         Self {
             audio_channels,
             video_caps: super::cipher::cipher_caps()
@@ -261,8 +263,13 @@ impl Negotiated {
                 },
             // Advertised decode set folded from the one codec list (`codec_prefs`) so the host's
             // precedence ladder can never auto-pick a path this client can't present.
-            video_codecs: codecs.iter().fold(0, |set, &pref| set | codec_bit(pref)),
-            preferred_codec: codec_bit(codec_pref),
+            video_codecs: codecs
+                .iter()
+                .filter_map(|pref| pref.codec())
+                .fold(0, |set, codec| set | codec.bit()),
+            preferred_codec: codec_pref
+                .codec()
+                .map_or(quic::CodecPreference::None, quic::CodecPreference::Known),
             // Core may replace this through `PUNKTFUNK_CLIENT_PEAK_NITS`; the host echoes that
             // effective volume on the metadata plane, so NDL converges after startup.
             display_hdr: hdr.then_some(params.display_hdr),
@@ -271,7 +278,13 @@ impl Negotiated {
 }
 
 /// Runs the handshake. Everything wire-facing has already been clamped by [`Negotiated::clamp`].
+/// A confirmed ML-DSA-87 pin with no identity to dial it on fails as `PairAgain`.
 fn dial(params: &ConnectParams, negotiated: &Negotiated) -> Result<NativeClient> {
+    let identity = params
+        .offer_pq
+        .then(crate::services::store::pq_identity_or_log)
+        .flatten();
+    let pq = pf_client_core::trust::pq_trust_of(identity, params.pq).context("connect")?;
     NativeClient::connect(punktfunk_core::client::ConnectParams {
         compositor: params.compositor,
         // Session-default pad kind; this client drives one pad (index 0), so it equals a
@@ -303,6 +316,7 @@ fn dial(params: &ConnectParams, negotiated: &Negotiated) -> Result<NativeClient>
         launch: params.launch.clone(),
         pin: params.pin,
         identity: Some(params.identity.clone()),
+        pq,
         profile: params.profile.clone(),
         screen_wish: params.screen_wish.clone(),
         // LG's video path reads every stream as studio range, and NDL has no range to set.
@@ -324,10 +338,10 @@ fn log_handshake(client: &NativeClient, negotiated: &Negotiated) {
         "connected: codec={} (offered=0x{:02x} preferred=0x{:02x}) \
          compositor={:?} audio_ch={} audio_layout={} color={:?} wire_budget_kbps={} \
          decode_latency={} caps=0x{:02x} fp={fp_hex}",
-        client.codec,
+        client.codec.as_str(),
         negotiated.video_codecs,
-        negotiated.preferred_codec,
-        client.resolved_compositor,
+        negotiated.preferred_codec.bits(),
+        client.resolved_compositor(),
         client.audio_channels,
         client.audio_layout,
         client.color,
@@ -339,9 +353,10 @@ fn log_handshake(client: &NativeClient, negotiated: &Negotiated) {
 
 /// Connects to a punktfunk host and starts the video pump thread.
 ///
-/// Blocks until the handshake completes or `params.timeout` elapses. NDL manages its own
-/// punch-through area natively (see [`crate::platform::webos::ndl`]'s module docs), so no
-/// display geometry is needed here.
+/// Blocks until the handshake completes or `params.timeout` elapses. What the dial changed of the
+/// host's ML-DSA-87 pin lands on `attempt` before media comes up ([`ConnectAttempt::pq_pin`]).
+/// NDL manages its own punch-through area natively (see [`crate::platform::webos::ndl`]'s module
+/// docs), so no display geometry is needed here.
 pub fn connect(params: &ConnectParams, attempt: &ConnectAttempt) -> Result<Connected> {
     // Fails before touching the network: a full handshake would only end in `NdlVideo::load()`
     // rejecting the same gate, or hanging in it, while the host holds a session for us. The role
@@ -350,6 +365,9 @@ pub fn connect(params: &ConnectParams, attempt: &ConnectAttempt) -> Result<Conne
     crate::platform::webos::ndl::ensure_not_poisoned()?;
     let negotiated = Negotiated::clamp(params);
     let client = Arc::new(dial(params, &negotiated)?);
+    if let Some(pin) = client.pq_pin {
+        attempt.0.lock().expect("connect attempt poisoned").pq_pin = Some(pin);
+    }
     log_handshake(&client, &negotiated);
 
     let stop = Arc::new(AtomicBool::new(false));
@@ -402,7 +420,12 @@ mod tests {
 
     #[test]
     fn av1_is_offered_only_beside_hevc() {
-        let set = |caps: VideoCaps| caps.codec_prefs().iter().fold(0, |s, &p| s | codec_bit(p));
+        let set = |caps: VideoCaps| {
+            caps.codec_prefs()
+                .iter()
+                .filter_map(|pref| pref.codec())
+                .fold(0, |set, codec| set | codec.bit())
+        };
         assert_eq!(
             set(VideoCaps::FULL),
             quic::CODEC_H264 | quic::CODEC_HEVC | quic::CODEC_AV1

@@ -5,7 +5,8 @@
 //! 1. the quit signal, and a HID mouse coming up ([`Stream::adopt_hid_pointer`]);
 //! 2. the remote's own nodes, then SDL's events ([`Stream::handle_event`]), then each pad's
 //!    shortcut clock ([`Stream::tick_pad_shortcuts`]);
-//! 3. the dial: its open/close edge, its facts and its commands ([`Stream::tick_ring`]);
+//! 3. the dial: its open/close edge, its facts and its commands, then the owed button edges
+//!    ([`Stream::tick_ring`]);
 //! 4. the stop dialog's openers and its hand-over of input ([`Stream::tick_dialog_shortcuts`]);
 //! 5. the colour keys' actions and the hold toast ([`Stream::tick_remote_actions`]);
 //! 6. pointer capture, the HID grab and who draws the pointer ([`Stream::sync_capture`]);
@@ -20,11 +21,11 @@ use crate::core::dial::Press;
 use crate::platform::webos::input::{WEBOS_EXIT_SCANCODE, WEBOS_HOME_SCANCODE};
 use pf_client_core::overlay_actions::{OverlayConfig, RingPlatform, SlotId};
 use pf_client_core::ring::{RingCommand, RingFacts, RingInput};
-use pf_client_core::shortcuts::{Action, Out, Phase};
+use pf_client_core::shortcuts::{key_events, Action, Out, OwedEdges, Phase};
+use punktfunk_core::client::NativeClient;
 use punktfunk_core::hud::StatsVerbosity;
+use punktfunk_core::input::gamepad as wire;
 
-/// A synthetic system-button tap holds this long, so the host sees the press.
-const TAP_PRESS: Duration = Duration::from_millis(50);
 /// Longest a launch holds the menu frame waiting for the first frame to reach the decoder
 /// before uncovering the video plane regardless. A host's first delivery can be seconds late
 /// (its startup capacity probe, or a new UDP flow the AP holds — see `session`'s
@@ -201,6 +202,7 @@ impl App {
             // video the instant the stream began.
             home_held: key_down(WEBOS_HOME_SCANCODE),
             exit_held: key_down(WEBOS_EXIT_SCANCODE),
+            pad_released: None,
             green_pressed: false,
             blue_pressed: false,
             yellow: Default::default(),
@@ -208,7 +210,7 @@ impl App {
             // connecting must not start the stream captured under the launcher.
             focused: window_focused(),
             input_suspended: false,
-            tap_up: None,
+            owed: OwedEdges::default(),
             disconnect: ConfirmDialog::new(
                 pf_l10n::console::console_webos_stop_title(),
                 pf_l10n::console::console_webos_stop_body(),
@@ -251,6 +253,7 @@ impl App {
         if let Some(notice) = stream.notice.take() {
             self.menu_notice = Some(notice);
         }
+        send_all(&connected, stream.owed.flush(None));
         connected.release_input();
         stream.text_input.stop(&self.window);
 
@@ -267,6 +270,7 @@ impl App {
             slot.extras.retire();
             if slot.rumble() {
                 let _ = slot.pad.set_rumble(0, 0, 0);
+                slot.level = Some((false, Instant::now()));
             }
             if slot.triggers() {
                 let _ = slot.pad.set_rumble_triggers(0, 0, 0);
@@ -377,7 +381,7 @@ impl Stream {
     }
 
     /// The dial: hand the pads over on its open/close edge, keep its facts current, and act on
-    /// what it asks for.
+    /// what it asks for. Then the Guide and Quick Access edges that fell due go out.
     fn tick_ring(&mut self, cx: &mut Cx<'_>) -> ControlFlow<StreamOutcome> {
         // The dial took the pad: the host must see nothing held. On close the sticks are
         // re-sent, since SDL only reports changes and a held stick would stay dead there.
@@ -389,7 +393,7 @@ impl Stream {
                 self.release_all(cx);
             } else {
                 for slot in cx.pads.iter_mut() {
-                    slot.dial.closed();
+                    slot.dial.closed(slot.held_bits());
                     // A dial the dialog cancelled hands the pad to the dialog, not the
                     // host: the dialog's own close re-sends them.
                     if !self.disconnect.is_open() {
@@ -419,12 +423,7 @@ impl Stream {
         }
         // Host actions: this client keeps no action cache, so their slots stay dimmed.
         drop(self.ring.take_cmds());
-        if let Some((bit, pad, due)) = self.tap_up {
-            if Instant::now() >= due {
-                cx.connected.send_input(&gamepad::bit_event(bit, false, pad));
-                self.tap_up = None;
-            }
-        }
+        send_all(cx.connected, self.owed.due(Instant::now()));
         ControlFlow::Continue(())
     }
 
@@ -448,25 +447,27 @@ impl Stream {
                 height,
                 refresh_hz,
             } => {
+                // The dial's own rate is the one this session was dialled at, fraction and all.
                 let mode = punktfunk_core::config::Mode {
                     width,
                     height,
                     refresh_hz,
                     refresh_mhz: 0,
-                };
+                }
+                .stating(self.native_mode.refresh_mhz);
                 if let Err(e) = cx.connected.client.request_mode(mode) {
                     tracing::warn!("dial: mode request: {e}");
                 }
             }
             RingCommand::Shortcut(keys) => {
-                send_keys(cx.connected, &keys, true);
-                send_keys(cx.connected, &keys, false);
+                send_all(cx.connected, key_events(&keys, Phase::Tap));
             }
             RingCommand::TapButton(bit) => {
                 // Pad 0 may be unplugged while another pad holds the dial.
-                let pad = cx.pads.first().map_or(0, |slot| slot.index);
-                cx.connected.send_input(&gamepad::bit_event(bit, true, pad));
-                self.tap_up = Some((bit, pad, Instant::now() + TAP_PRESS));
+                let slot = cx.pads.first();
+                let presses = system_presses(&bit, slot, &cx.connected.client);
+                let pad = slot.map_or(0, |slot| slot.index);
+                self.owed.push(pad, presses, Phase::Tap, Instant::now());
             }
             RingCommand::CyclePadMouse => {
                 if let Err(e) = cx.connected.client.cycle_pad_mouse(pad_mask(cx.pads)) {
@@ -476,6 +477,8 @@ impl Stream {
             // This stream only: the next one starts from Settings.
             RingCommand::CyclePadType => {
                 self.kind_setting = self.kind_setting.next_on_dial();
+                // An owed edge must not land on the pad the host builds next.
+                send_all(cx.connected, self.owed.flush(None));
                 pad_session::replug(
                     cx.connected,
                     cx.pads,
@@ -506,13 +509,13 @@ impl Stream {
         ControlFlow::Continue(())
     }
 
-    /// One fired pad shortcut. Quick actions and End stream open the dial and the stop dialog;
-    /// a key-like action holds its button or keys on the host while its chord is held; the rest
-    /// act as their dial slots.
+    /// One fired shortcut of pad `id`. Quick actions and End stream open the dial and the stop
+    /// dialog; a key-like action holds its button or keys on the host while its chord is held;
+    /// the rest act as their dial slots.
     pub(super) fn pad_shortcut(
         &mut self,
         cx: &mut Cx<'_>,
-        pad: u8,
+        id: sdl3::joystick::JoystickId,
         action: &Action,
         phase: Phase,
     ) -> ControlFlow<StreamOutcome> {
@@ -524,12 +527,9 @@ impl Stream {
                     self.disconnect.open(1, cx.fonts, cx.display);
                 }
             }
-            (_, Phase::Down | Phase::Up) => hold_keys(cx.connected, cx.settings, pad, action, phase == Phase::Down),
-            (_, Phase::Tap) => {
-                hold_keys(cx.connected, cx.settings, pad, action, true);
-                match system_button(action) {
-                    Some(bit) => self.tap_up = Some((bit, pad, Instant::now() + TAP_PRESS)),
-                    None => hold_keys(cx.connected, cx.settings, pad, action, false),
+            (_, Phase::Down | Phase::Up | Phase::Tap) => {
+                if let Some(slot) = cx.pads.get_mut(id) {
+                    hold_keys(cx.connected, cx.settings, &mut self.owed, slot, action, phase);
                 }
             }
             (Action::Slot(slot), Phase::Once) => {
@@ -554,8 +554,15 @@ impl Stream {
             }
             self.buttons.release_held(|ev| cx.connected.send_input(ev));
         }
+        // Both edges are read every tick, whether or not they may act.
+        let exit = exit_gesture_fired(&mut self.exit_held);
+        let home = home_key_fired(&mut self.home_held);
+        let pad_made = (exit || home) && self.pad_made(cx, Instant::now());
+        if pad_made {
+            tracing::debug!("ignored a system key a pad button made: exit={exit} home={home}");
+        }
         // EXIT gesture (held Back) opens the dialog; a short tap is Esc (`events`).
-        if exit_gesture_fired(&mut self.exit_held) && !self.disconnect.is_open() {
+        if exit && !pad_made && !self.disconnect.is_open() {
             tracing::info!("EXIT gesture — opening disconnect dialog");
             self.disconnect.open(1, cx.fonts, cx.display);
         }
@@ -565,16 +572,15 @@ impl Stream {
         }
         // The dialog swallows every pad event while it is up, so it takes the pads the way
         // the dial does: whatever the host holds is released on the way in. On the way out
-        // each pad's bookkeeping starts over, since presses and releases made inside the dialog
-        // never reached it (a release the host already had is harmless; a stale "held" bit
-        // would swallow the next real release), and the sticks are re-sent because SDL reports
-        // only changes.
+        // each pad's bookkeeping starts over, since presses, releases and stick moves made
+        // inside the dialog never reached it (a release the host already had is harmless), and
+        // the sticks are re-sent because SDL reports only changes.
         let dialog_open = self.disconnect.is_open();
         if dialog_open != self.dialog_was_open {
             self.dialog_was_open = dialog_open;
             for slot in cx.pads.iter_mut() {
                 if dialog_open {
-                    flush_shortcuts(cx.connected, cx.settings, slot);
+                    flush_shortcuts(cx.connected, cx.settings, &mut self.owed, slot);
                     slot.release_held(cx.connected);
                 } else {
                     slot.dial.clear();
@@ -583,9 +589,17 @@ impl Stream {
             }
         }
         // Re-opens the webOS launcher; a long Back fires EXIT above, never this.
-        if home_key_fired(&mut self.home_held) {
+        if home && !pad_made {
             crate::platform::webos::luna::launch_home();
         }
+    }
+
+    /// Whether a Home or EXIT key that fired at `now` is a pad's: webOS types some pad buttons as
+    /// these. The remote gate cannot tell, since the TV makes a real EXIT out of a held Back and
+    /// no press on the remote's node carries its code.
+    fn pad_made(&self, cx: &Cx<'_>, now: Instant) -> bool {
+        let held = cx.pads.iter().any(|slot| slot.held_bits() != 0);
+        pad_key(held, self.pad_released, now)
     }
 
     /// The colour keys' actions, latched by the event arm, and the connection-issue toast.
@@ -619,10 +633,11 @@ impl Stream {
             raise_keyboard(&mut self.text_input, cx.display, cx.window);
         }
         self.hud.note_hold(cx.connected.stats().holding.load(Ordering::Relaxed));
+        self.hud.note_launch(cx.connected.client.launch_outcome());
     }
 
     /// Pointer capture and the HID grab follow the dialog, the dial and focus. Who draws the
-    /// pointer follows the HID mouse.
+    /// pointer follows the HID mouse: while one drives the host, the TV's arrow hides.
     fn sync_capture(&mut self, cx: &Cx<'_>, events: &sdl3::EventPump) {
         // The dialog is navigated with the Magic Remote's pointer, so a captured stream
         // must hand the pointer back while it's up — hidden/relative there'd be nothing
@@ -634,13 +649,10 @@ impl Stream {
         // every motion, so a stream that kept them under the launcher left Home with no
         // pointer and a warp per remote move. The hand-back needs the repaint nudge.
         let want_captured = cx.settings.cursor_capture() && !self.disconnect.is_open() && self.focused;
-        if want_captured != self.cursor.is_captured() {
-            self.cursor.set_captured(want_captured, cx.window);
-            self.cursor.flush(cx.window, events);
-        }
+        let hid_active = self.focused && !self.disconnect.is_open() && !self.ring.open();
         if let Some(hid) = &self.hid {
             // Deactivating releases whatever HID held on the host.
-            hid.set_active(self.focused && !self.disconnect.is_open() && !self.ring.open());
+            hid.set_active(hid_active);
         }
         self.input_suspended = self.disconnect.is_open();
         // Desktop mode aims with the TV's arrow, which never draws for a mouse node the reader
@@ -650,6 +662,11 @@ impl Stream {
             .hid
             .as_ref()
             .is_some_and(crate::platform::webos::evdev::HidInput::has_mouse);
+        let hid_drives = hid_active && host_draws;
+        if want_captured != self.cursor.is_captured() || hid_drives != self.cursor.hid_drives() {
+            self.cursor.set(want_captured, hid_drives, cx.window);
+            self.cursor.flush(cx.window, events);
+        }
         if host_draws != self.host_draws_cursor
             && cx.connected.client.host_caps() & punktfunk_core::quic::HOST_CAP_CURSOR != 0
             && cx.connected.client.set_cursor_render(!host_draws).is_ok()
@@ -728,9 +745,10 @@ impl Stream {
     /// own, and a key forgotten while held would take its next auto-repeat for a fresh press.
     pub(super) fn release_all(&mut self, cx: &mut Cx<'_>) {
         for slot in cx.pads.iter_mut() {
-            flush_shortcuts(cx.connected, cx.settings, slot);
+            flush_shortcuts(cx.connected, cx.settings, &mut self.owed, slot);
             slot.release_held(cx.connected);
         }
+        send_all(cx.connected, self.owed.flush(None));
         cx.connected.release_input();
         self.buttons.release_held(|ev| cx.connected.send_input(ev));
     }
@@ -773,32 +791,10 @@ pub(super) fn ring_facts(
     }
 }
 
-/// A dial shortcut's keys: every key down in order, or up in reverse. A key this build cannot
-/// name sends nothing, like the other clients.
-fn send_keys(connected: &session::Connected, keys: &[String], down: bool) {
-    let mut vks: Vec<u8> = keys
-        .iter()
-        .filter_map(|k| pf_client_core::overlay_actions::key_vk(k))
-        .collect();
-    if vks.is_empty() || vks.len() != keys.len() {
-        return;
-    }
-    if !down {
-        vks.reverse();
-    }
-    for vk in vks {
-        connected.send_input(&punktfunk_core::input::InputEvent {
-            kind: if down {
-                punktfunk_core::input::InputKind::KeyDown
-            } else {
-                punktfunk_core::input::InputKind::KeyUp
-            },
-            _pad: [0; 3],
-            code: u32::from(vk),
-            x: 0,
-            y: 0,
-            flags: 0,
-        });
+/// Sends what the shared shortcut code asks the host to see, in order.
+pub(super) fn send_all(connected: &session::Connected, events: Vec<punktfunk_core::input::InputEvent>) {
+    for ev in events {
+        connected.send_input(&ev);
     }
 }
 
@@ -813,25 +809,55 @@ fn system_button(action: &Action) -> Option<u32> {
     }
 }
 
-/// A key-like shortcut down or up on the host: its system button on `pad`, or the keys of a
-/// key combination in the dial's blob.
-fn hold_keys(connected: &session::Connected, settings: &store::Settings, pad: u8, action: &Action, down: bool) {
+/// What system button `bit` presses on `slot`'s host pad: Guide, or Quick Access as `MISC1`
+/// where that pad has the button and Steam's Guide + A chord elsewhere. Without a slot the
+/// host pad is the session's own.
+fn system_presses<'a>(bit: &'a u32, slot: Option<&pads::Slot>, client: &NativeClient) -> &'a [u32] {
+    if *bit != wire::BTN_MISC1 {
+        return std::slice::from_ref(bit);
+    }
+    let asked = client.requested_gamepad;
+    let declared = match slot.and_then(|slot| slot.declared).map(store::GamepadType::to_core) {
+        None | Some(punktfunk_core::config::GamepadPref::Auto) => asked,
+        Some(pref) => pref,
+    };
+    let has_button = punktfunk_core::config::pad_has_quick_access(declared, asked, client.resolved_gamepad);
+    wire::quick_access_presses(has_button)
+}
+
+/// A key-like shortcut of `slot` on the host in `phase`: its system button, queued on `owed`, or
+/// the keys of a key combination in the dial's blob ([`key_events`]).
+fn hold_keys(
+    connected: &session::Connected,
+    settings: &store::Settings,
+    owed: &mut OwedEdges,
+    slot: &pads::Slot,
+    action: &Action,
+    phase: Phase,
+) {
     if let Some(bit) = system_button(action) {
-        connected.send_input(&gamepad::bit_event(bit, down, pad));
+        let presses = system_presses(&bit, Some(slot), &connected.client);
+        owed.push(slot.index, presses, phase, Instant::now());
     } else if let Action::Slot(SlotId::Shortcut(id)) = action {
         let ring = OverlayConfig::parse(&settings.overlay_actions, RingPlatform::Desktop);
         if let Some(shortcut) = ring.shortcut(id) {
-            send_keys(connected, &shortcut.keys, down);
+            send_all(connected, key_events(&shortcut.keys, phase));
         }
     }
 }
 
 /// Forgets what `slot`'s shortcut engine holds, for when its releases will not arrive: a held
-/// key-like shortcut comes up. The buttons it forwarded are `Slot::release_held`'s to lift.
-pub(super) fn flush_shortcuts(connected: &session::Connected, settings: &store::Settings, slot: &mut pads::Slot) {
+/// key-like shortcut comes up, its system button through `owed`. The buttons it forwarded are
+/// `Slot::release_held`'s to lift.
+pub(super) fn flush_shortcuts(
+    connected: &session::Connected,
+    settings: &store::Settings,
+    owed: &mut OwedEdges,
+    slot: &mut pads::Slot,
+) {
     for out in slot.shortcuts.flush() {
         if let Out::Fire(action, Phase::Up) = out {
-            hold_keys(connected, settings, slot.index, &action, false);
+            hold_keys(connected, settings, owed, slot, &action, Phase::Up);
         }
     }
 }

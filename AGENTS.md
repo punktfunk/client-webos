@@ -28,11 +28,12 @@ Layered, deps point inward, acyclic:
 `core` (pure domain: `Settings`, `caps`, the media traits, the dial) ← `services` (portable I/O:
 store, discovery, mTLS, cover cache, wol) ← `session` (streaming on `punktfunk-core`, **no sdl3**)
 and `platform/webos` (the SDL3 and hardware boundary — input, NDL video, audio, evdev) ←
-`console` (the shared shell's GL host and service) ← `runtime` (the menu and stream loops).
+`console` (the shared shell's GL host) ← `runtime` (the menu and stream loops).
 
 - **The only UI is punktfunk's shared controller shell** (`pf_console_ui`). Screens, rows and
-  navigation live in the kit; this client adds none. `console::model::Service` answers what the
-  shell asks the binary to do (pairing, library, art, wake, speed test, log upload).
+  navigation live in the kit; this client adds none. `pf_console_app::service::Service` answers
+  what the shell asks the binary to do (pairing, library, art, wake, speed test, log upload);
+  this client hands it the mDNS browse (`services::discovery::MdnsBrowse`).
 - **`console`** hosts the shell on a GL context on the app's window (Linux-only; Skia prebuilt
   for armv7/aarch64; macOS/Windows stub out `runtime`).
 - **`runtime`** alternates `console_flow` (menu) and `stream` on `StreamOutcome`. The menu

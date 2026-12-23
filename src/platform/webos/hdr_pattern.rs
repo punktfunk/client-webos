@@ -19,7 +19,7 @@ use punktfunk_core::quic::{ColorInfo, HdrMeta};
 
 use crate::core::media::VideoSink;
 use crate::platform::webos::device::{self, NdlGeneration};
-use crate::platform::webos::ndl::{self, NdlCodec, NdlVideo};
+use crate::platform::webos::ndl::{self, NdlCodec, NdlSink, NdlVideo};
 use crate::services::hevc::{self, Patch};
 
 /// Feed cadence. A still picture needs no more than this, and every frame is a whole PCM-coded
@@ -136,7 +136,7 @@ impl Drop for Playback {
 }
 
 fn run(stop: &Arc<AtomicBool>, rx: &mpsc::Receiver<Command>, meta: HdrMeta, pattern: &Pattern) -> Result<()> {
-    let video = Arc::new(NdlVideo::load(
+    let sink = NdlSink(Arc::new(NdlVideo::load(
         &ndl::app_id(),
         hevc::WIDTH as i32,
         hevc::HEIGHT as i32,
@@ -145,7 +145,8 @@ fn run(stop: &Arc<AtomicBool>, rx: &mpsc::Receiver<Command>, meta: HdrMeta, patt
         // NDL paces the pattern. An unconfirmed plane does that (see `NdlVideo::run_clock_plane`).
         Some(ndl::AUDIO_PRIME_BUDGET),
         2,
-    )?);
+    )?));
+    let video = &sink.0;
     let color = ColorInfo {
         primaries: ColorInfo::CP_BT2020,
         transfer: ColorInfo::TRC_PQ,
@@ -156,13 +157,13 @@ fn run(stop: &Arc<AtomicBool>, rx: &mpsc::Receiver<Command>, meta: HdrMeta, patt
     // NDL paces the video plane off a fed audio plane; without one it ignores presentation times
     // and the picture stalls. A silent clock plane is the whole fix — the same one a
     // software-audio stream runs.
-    let clock = video
+    let clock = sink
         .audio_plane()
         .map(|plane| ndl::spawn_clock_plane(plane, Arc::clone(stop), "calibration"))
         .transpose()
         .context("spawn HDR pattern clock plane")?;
 
-    let result = feed(&video, stop, rx, meta, color, pattern);
+    let result = feed(video, stop, rx, meta, color, pattern);
     stop.store(true, Ordering::Relaxed);
     if let Some(clock) = clock {
         ndl::join_thread(clock, "hdr-clock");

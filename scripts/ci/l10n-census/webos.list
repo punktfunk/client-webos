@@ -1,0 +1,11 @@
+src/core/model.rs	Opus HW
+src/core/model.rs	Opus SW
+src/platform/webos/evdev/mod.rs	LGE Simple Premium
+src/platform/webos/hidraw_sensors.rs	Motion Sensors
+src/platform/webos/ndl/ffi.rs	(NDL not loaded)
+src/platform/webos/ndl/v2/plane.rs	NDL Opus plane
+src/runtime/calibration.rs	◀ ▶ {} · OK {confirm} · Back {}
+src/session/pipeline.rs	NDL hardware Opus decode (+ clock plane standing by)
+src/session/pipeline.rs	software Opus decode -> SDL3 + NDL clock plane
+src/session/pipeline.rs	software Opus decode -> SDL3 + NDL clock plane (offload asked for, plane unconfirmed)
+src/session/pipeline.rs	software Opus decode -> SDL3, no clock plane

@@ -34,7 +34,9 @@ pub(super) struct Slot {
     /// The controller's `Uniq` (its MAC, for a `PlayStation` pad): what its touchpad and motion
     /// nodes carry, so their rich input reaches this slot.
     pub(super) uniq: Option<String>,
-    /// This pad's `DualSense` lanes while a session runs.
+    /// The last motor level this pad was given: whether it moved a motor, and when.
+    pub(super) level: Option<(bool, std::time::Instant)>,
+    /// This pad's own output lanes while a session runs.
     pub(super) extras: super::pad_session::Extras,
 }
 
@@ -48,6 +50,16 @@ impl Slot {
     pub(super) fn triggers(&self) -> bool {
         // SAFETY: as in `rumble`.
         unsafe { self.pad.has_rumble_triggers() }
+    }
+
+    /// The wire bits of the buttons physically down on this pad now, as SDL reads them.
+    pub(super) fn held_bits(&self) -> u32 {
+        use sdl3_sys::gamepad::{SDL_GamepadButton, SDL_GAMEPAD_BUTTON_COUNT};
+        (0..SDL_GAMEPAD_BUTTON_COUNT.0)
+            .filter_map(|i| sdl3::gamepad::Button::from_ll(SDL_GamepadButton(i)))
+            .filter(|&button| self.pad.button(button))
+            .filter_map(gamepad::button_bit)
+            .fold(0, |held, bit| held | bit)
     }
 
     /// The kind the host should build this pad as. An explicit setting emulates that pad on every
@@ -72,6 +84,13 @@ impl Slot {
     pub(super) fn is_dualsense(&self, setting: GamepadType) -> bool {
         self.host_kind(setting).is_dualsense() && self.physical.is_some_and(GamepadType::is_dualsense)
     }
+
+    /// Whether this is a real Switch Pro Controller the host builds as one, the pad its Switch
+    /// rumble reports are for.
+    pub(super) fn is_switch_pro(&self, setting: GamepadType) -> bool {
+        let ids = self.pad.vendor_id().zip(self.pad.product_id());
+        self.host_kind(setting) == GamepadType::SwitchPro && ids.is_some_and(|(v, p)| gamepad::SWITCH_PRO.is(v, p))
+    }
 }
 
 #[derive(Default)]
@@ -87,7 +106,26 @@ fn lowest_free_index(taken: &[u8]) -> Option<u8> {
     (0..punktfunk_core::input::MAX_PADS as u8).find(|i| !taken.contains(i))
 }
 
+/// `SDL_JOYSTICK_ENHANCED_REPORTS` for the attached pads. A Bluetooth `DualShock` 4 takes rumble
+/// only in enhanced mode, and `auto` switches it there on its first one. SDL applies the hint to
+/// every pad, and a `DualSense` must stay out of it: `dualsense.rs` writes that pad's reports,
+/// and SDL would write its own beside them.
+fn enhanced_reports(mut types: impl Iterator<Item = sdl3::gamepad::GamepadType>) -> &'static str {
+    if types.any(|t| t == sdl3::gamepad::GamepadType::PS5) {
+        "0"
+    } else {
+        "auto"
+    }
+}
+
 impl Pads {
+    /// Sets the report mode for the open pads and `joining`. SDL reads it as it opens a pad, so
+    /// this runs before the open.
+    fn set_report_mode(&self, joining: Option<sdl3::gamepad::GamepadType>) {
+        let types = self.slots.iter().map(|s| s.pad.r#type()).chain(joining);
+        sdl3::hint::set("SDL_JOYSTICK_ENHANCED_REPORTS", enhanced_reports(types));
+    }
+
     /// Opens pad `id`. `None` if remote, duplicate, table full, or open fails.
     pub(super) fn add(&mut self, subsystem: &sdl3::GamepadSubsystem, id: JoystickId) -> Option<&Slot> {
         if gamepad::is_remote_at(subsystem, id) {
@@ -103,6 +141,7 @@ impl Pads {
             tracing::warn!("gamepad slots full — controller not forwarded");
             return None;
         };
+        self.set_report_mode(Some(subsystem.type_for_id(id)));
         let pad = match subsystem.open(id) {
             Ok(pad) => pad,
             Err(e) => {
@@ -135,6 +174,7 @@ impl Pads {
                 path,
                 serial,
                 uniq,
+                level: None,
                 extras: Default::default(),
             },
         );
@@ -160,6 +200,7 @@ impl Pads {
             }
             attached
         });
+        self.set_report_mode(None);
         for id in subsystem.gamepads().unwrap_or_default() {
             self.add(subsystem, id);
         }
@@ -170,6 +211,7 @@ impl Pads {
     pub(super) fn remove(&mut self, id: JoystickId) -> Option<Slot> {
         let i = self.slots.iter().position(|s| s.id == id)?;
         let slot = self.slots.remove(i);
+        self.set_report_mode(None);
         // Wire indices are reused: the next pad on this one starts at full volume.
         punktfunk_core::audio::pad_mix::set_speaker_volume(slot.index, 100);
         tracing::info!("controller disconnected: pad {}", slot.index);
@@ -225,13 +267,13 @@ impl Pads {
         self.slots.iter().map(move |s| pf_client_core::menu_nav::PadInfo {
             name: s.pad.name().unwrap_or_default(),
             key: s.key(),
+            id: s.id.to_string(),
+            // The host's games see the wire index, so the card's number is that one.
+            number: Some(s.index + 1),
             pref: s.host_kind(setting).to_core(),
-            steam_virtual: false,
-            battery: None,
-            detail: format!("Player {}", s.index + 1),
             forwarded: true,
-            rumble: false,
             audio: s.is_dualsense(setting),
+            ..Default::default()
         })
     }
 
@@ -290,4 +332,16 @@ fn device_uniq(path: Option<&str>, serial: Option<&str>) -> Option<String> {
         _ => None,
     }
     .or_else(|| serial.and_then(crate::platform::webos::dualsense::mac_from_serial))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::enhanced_reports;
+    use sdl3::gamepad::GamepadType as T;
+
+    #[test]
+    fn a_dualsense_keeps_every_pad_out_of_enhanced_reports() {
+        assert_eq!(enhanced_reports([T::PS4, T::XboxOne].into_iter()), "auto");
+        assert_eq!(enhanced_reports([T::PS4, T::PS5].into_iter()), "0");
+    }
 }

@@ -8,7 +8,7 @@ Verified against LG CX (webOS 5.6) and G5 (webOS 10.3). Load-bearing decisions o
 - `.cargo/config.toml` wires linker to `scripts/cc-shim.sh` (passes `--sysroot` explicitly).
 - **Soft-float was single biggest perf fix** (~300ms → ~30ms render). Non-`hf` target disables hardware FP codegen. Fix: `target-feature=+neon,+vfp3,-soft-float` + `target-cpu=cortex-a73` in `.cargo/config.toml`. Codegen only, not FFI ABI.
 - **glibc shims required** (`src/platform/webos/glibc_compat_shim.c`): webOS glibc ~2.12 lacks `getauxval`/`gettid`/`sendmmsg`. Must land AFTER libstd via `cargo:rustc-link-arg` (single-pass linker drops `link-lib=static` early).
-- **SDL3 must be webosbrew fork** (release-3.4.16-webos.5). Only fork has Wayland shell-integration, the webOS scancodes and `SDL_webOS*`; webOS ships no SDL3 at all. Fetched to its own prefix (`$SDL3_PREFIX`, NOT the NDK sysroot — the release says so, and buildroot's pkg-config wrapper mangles a .pc outside it), linked by path from `build.rs`, bundled as `lib/libSDL3.so.0` with `$ORIGIN/../lib` RPATH.
+- **SDL3 must be webosbrew fork** (release-3.4.16-webos.6). Only fork has Wayland shell-integration, the webOS scancodes and `SDL_webOS*`; webOS ships no SDL3 at all. Fetched to its own prefix (`$SDL3_PREFIX`, NOT the NDK sysroot — the release says so, and buildroot's pkg-config wrapper mangles a .pc outside it), linked by path from `build.rs`, bundled as `lib/libSDL3.so.0` with `$ORIGIN/../lib` RPATH.
 - **webOS scancodes moved in SDL3** — the block was compacted from 340-505 to 352-375. Home 384→364, Back 482→367, Red/Green/Yellow/Blue 486..489→370..373, Guide 495→374, Exit 505→375.
 - **rust-sdl3's `Keycode`/`Scancode` are closed enums,** with no variant for any webOS key. Every webOS key comes back `None` on BOTH fields of `Event::KeyDown`, so none of them can be named from the safe event API. Two different answers, and the split is load-bearing:
   - **The colour keys and Back are matched on `Event::KeyDown`'s `raw`,** which carries the plain evdev code (`KEY_RED`..`KEY_BLUE` 0x18e-0x191, `KEY_PREVIOUS` 0x19c) — see `platform::webos::input::RemoteKey`. Polling the state array for these is a **dead end**: Back and Red never set a bit at all, and bits in that range latch (368/369 `CURSOR_SHOW`/`CURSOR_HIDE` read as held all session), so a wrong guess sticks on. Matching the event also restores real down/up edges, which a poll can only approximate.
@@ -79,6 +79,10 @@ the NDL plane.
   nine frames on AMF's 4-bit lsb. `session::stage::poc_bridge` feeds copies of the anchor with POC
   and MSB cycles rewritten until the real one is in range. Feeding held AUs can't do this: the
   frames lost in the gap never arrived.
+- **NDL gets no reference set that names a picture it never had.** A hold keeps pictures off NDL, and
+  NVENC goes on naming them as current references: for 34 s in one capture, as long as it marks every
+  frame long-term. `poc_bridge` recodes the set through `pf_bitstream`'s `PocWidener`. ffmpeg shows
+  73 of 3,407 pictures of that capture as sent and all of them recoded.
 - ⚠ **Request keyframe only while SKIPPED, never before checking hold lift.** Resume frame restarts itself. Early check returned `NeedKeyframe` for already-fed AU, dropping pieces of resume keyframe on v2 (slice-progressive) — second freeze after recovery.
 - **Count on `Presented`, not arrival.** Otherwise fps overlay ticks through freezes and refused plays count as frames.
 - **Name hold only after 300ms** (`HOLD_TOAST_AFTER`, once per hold). RFI and startup probe loss clear inside round trip; rising-edge toast fires on every Wi-Fi session start.
@@ -101,9 +105,11 @@ colour all confirmed on real hardware.
   (pad/motion/touchpad) sharing one `U: Uniq=` MAC — where `dualsense::find_address` reads it.
 - **Rumble does not use either path**: the pad's event node advertises `EV_FF` and is
   group-writable by `compositor` (the app's uid is in it), so rumble goes through SDL's evdev force
-  feedback when SDL advertises motor support. Bluetooth DualSense uses HIDAPI with enhanced
-  reports disabled, so SDL rumble is unavailable there. Reports in `dualsense.rs` never set the
-  compatible-vibration valid flag, so the paths can't fight.
+  feedback when SDL advertises motor support. Bluetooth PlayStation pads use HIDAPI, which
+  rumbles only in enhanced report mode. `SDL_JOYSTICK_ENHANCED_REPORTS` is one setting for
+  every pad: `auto` lets a DualShock 4 switch on its first rumble, and `0` holds while a
+  DualSense is attached, so SDL rumble is unavailable on that one. Reports in `dualsense.rs`
+  never set the compatible-vibration valid flag, so the paths can't fight.
 - `hid/internal/*` is undocumented vendor surface — feature-detected, failing soft, never assumed.
 - **Spawned sends must be throttled, or the video plane goes black.** The fallback route
   forks/execs `luna-send-pub` per send, copying the page tables of a process holding SDL, the
@@ -156,8 +162,8 @@ USB route in jail: **no `/dev/bus/usb`** (usbfs/libusb out), **`/dev/snd` rw** w
 
 ## Known platform limitations (don't retry)
 
-- **Panel refresh rate cannot be set.** `webosbrew/SDL-webOS` is read-only (`SDL_webOSGetRefreshRate`); no webOS set API exists. It and `SDL_webOSGetPanelResolution` are read once on the SDL thread by `device::probe_panel` — the resolution feeds `native_mode` (stock SDL reports the app plane as 1080p on a 4K set), the rate is logged only, since Native deliberately still dials 60.
-- **Magic Remote Back needs `SDL_WEBOS_ACCESS_POLICY_KEYS_BACK`** before window creation. Same for Home/Guide. Launcher ribbon needs `SDL_WEBOS_ACCESS_POLICY_RIBBON=false`.
+- **Panel refresh rate cannot be set.** `webosbrew/SDL-webOS` is read-only (`SDL_webOSGetRefreshRate`); no webOS set API exists. It and `SDL_webOSGetPanelResolution` are read once on the SDL thread by `device::probe_panel` — the resolution feeds `native_mode` (stock SDL reports the app plane as 1080p on a 4K set), the rate is a whole number from the TV's config and is logged only. Native dials the app plane's rate from SDL's display mode where that rounds to 60 (59.94 Hz stays 59.94), and 60 on anything faster.
+- **Magic Remote Back needs `SDL_WEBOS_ACCESS_POLICY_KEYS_BACK`** before window creation. Same for Home/Guide. Launcher ribbon needs `SDL_WEBOS_ACCESS_POLICY_RIBBON=false`. On webOS 26 a pad's View button opens the LG Gaming Portal unless `SDL_WEBOS_ACCESS_POLICY_KEYACTION_LAUNCH_APP=false`.
 - **Access-policy hints are all-or-nothing,** latched at window creation; cannot scope to stream only.
 - **Held Back is the EXIT key (375); a short tap is ordinary Back.** Don't time it; webOS detects the long-press. Poll `WEBOS_EXIT_SCANCODE` (edge-detected), open dialog on rising edge. Short stays Esc/back-nav. Needs both `KEYS_EXIT` and `KEYS_BACK`, or gesture SIGTERMs app.
 - **Pad shortcuts run on `pf_client_core::shortcuts::Engine`**, one per pad (`runtime::pads::Slot`), from the settings' `shortcuts` blob or the webOS defaults (`core::dial::pad_shortcuts`): Select+A opens the dial, a 1s hold of L1+R1+Start+Select opens disconnect. The chord's last button is held back while armed; the rest reach the game and are lifted when it fires. Flushed on the dialog, focus loss and unplug (no releases arrive then).
@@ -165,7 +171,8 @@ USB route in jail: **no `/dev/bus/usb`** (usbfs/libusb out), **`/dev/snd` rw** w
 - **Two independent cursors** — webOS + host over network. Three levers (order matters): `EVIOCGRAB` on evdev (starves compositor), `SDL_webOSCursorVisibility`, `show_cursor`.
   - **`SDL_webOSCursorVisibility(true)` shows.** The compositor keeps the last value after the app exits, and `wl_display_disconnect` drops unsent requests, so quit pumps events once after the hand-back.
   - **Compositor repaints lazy both ways.** Visibility branches: visible synthesizes event, invisible marks only. Under grab no event arrives; arrow stuck on screen. `Cursor::flush` warps (center when hidden, else position). Timer-based workarounds gone.
-  - **webOS 24+ never hides it** (`cursor::can_hide`, `webos_release` ≥ 9). Moving the Magic Remote under a hidden client cursor breaks the pointer TV-wide, past exit, until ~5 min of standby (moonlight-tv#466, same fix there). Capture there keeps the arrow visible and the remote absolute; the TV hides the arrow ~5 s after the remote rests. Not reproduced on the G5 (webOS 11.2) by injecting into the remote's evdev node.
+  - **A HID mouse driving the host hides it** (`cursor::hides`), in both cursor modes, where the TV takes a hidden cursor: the host draws its own pointer, and SDL motion is dropped meanwhile.
+  - **webOS 24+ never hides it, mouse or not** (`cursor::can_hide`, `webos_release` ≥ 9). Moving the Magic Remote under a hidden client cursor breaks the pointer TV-wide, past exit, until ~5 min of standby (moonlight-tv#466, same fix there). Capture there keeps the arrow visible and the remote absolute; the TV hides the arrow ~5 s after the remote rests. Not reproduced on the G5 (webOS 11.2) by injecting into the remote's evdev node. One run there with a real remote (arrow hidden for a grabbed Bluetooth mouse, remote waved) ended with no pointer on the home screen, but the cause is open: the TV reported the remote as not paired (`com.webos.service.mrcu/isPaired`), a reboot changed nothing, and registering the remote again brought the pointer back.
   - **`WEBOS_CURSOR_TIMEOUT=0`** disables compositor auto-hide.
   - **Don't guard `is_cursor_showing()`.** `SDL_ShowCursor` cached; repeat hide is no-op, query wrong while arrow displays.
   - Motion unscaled; damping only masked evdev jitter.
@@ -194,6 +201,7 @@ USB route in jail: **no `/dev/bus/usb`** (usbfs/libusb out), **`/dev/snd` rw** w
 - NDL's own log (`[dmplayer.cpp::Load] ...`) never reaches a file from the jail. To read it, define `_PmLogMsgKV` and `PmLogString_` in the binary and export them (`-Wl,--export-dynamic-symbol=`): NDL and the player bind to the executable's copies first.
 - No env vars in SAM launch; `params` in `applicationManager/launch` reach app as argv[1] JSON.
 - SDL/Wayland may report `refresh_rate=0`; clamp to default. (SDL3 reports it as a float plus an exact numerator/denominator pair, so 59.94 is no longer rounded to 60.)
+- **Picture mode is per dynamic range** (CX, webOS 5.6): `game` in SDR, `hdrGame` in HDR. `getSystemSettings` answers with the `dimension` on screen; send it back whole with `dynamicRange` changed to reach the other range (`dynamicRange` alone: "no result from DB"). A set for a range off screen needs `valueCheck: false`.
 
 ## AES-GCM when the CPU has AES, else ChaCha20
 
@@ -291,7 +299,7 @@ Byte-exact with `mariotaku/ss4s` `ndl/webos5`: `sample_rate` in kHz (`48.0` not 
 
 Plane **asked for, kept confirmed or not.** `AUDIO_PRIME_BUDGET` (500ms) buys fast CX confirmation only; unconfirmed load taken, prime keeps feeding until the callback (ingest-gated sets eventually send it). `run_clock_plane` **not gated on `LOADCOMPLETED`** — prime's continuation; gating leaves unfed from prime-end to first frame. QNED seconds, covers ~100ms ingest NDL standing cushion.
 
-⚠ **No mid-session verdict, no in-session re-load.** One written for #188 reverted: couldn't be right (plane question resolution-independent, NDL `VideoInfo` no framerate; #188 4K120-HDR-only on set where 4K60/1440p120 fine). Re-apply HDR to new pipeline = mode-drop (fallback could break it). Rejected configs fail at load+fallback there — only fallback exists. The one in-session reload is a host format change (`Connected::tend_media`): the reconnect's unload, `settle_before_retry` and load, no verdict.
+⚠ **No mid-session verdict, no in-session re-load.** One written for #188 reverted: couldn't be right (plane question resolution-independent, NDL `VideoInfo` no framerate; #188 4K120-HDR-only on set where 4K60/1440p120 fine). Re-apply HDR to new pipeline = mode-drop (fallback could break it). Rejected configs fail at load+fallback there — only fallback exists. The one in-session reload is a host format change (`Connected::tend_media`): the reconnect's unload, `settle_before_retry`, `ndl::quit` and load, no verdict. ⚠ **Quit before that load.** CX (webOS 5.6), 4K120 SDR→HDR on a warm NDL: plane froze on its last picture (one of one), decoder and video-output counters (`/proc/lxvo`) ran on at 120, sound and overlay fine, reconnect cured it. Two at 4K60 did not freeze. With the quit, four of four at 4K120 kept moving. Cause inferred from the reconnect.
 
 **Log line survives:** `v2::PLANE_CONFIRM_GRACE` (750ms past first frame) names unconfirmed plane. Window where two readings separate — before frame, "no callback" = healthy ingest-gated *or* rejected Opus config, accepts all frames to decoder that never runs. Nothing recovered deliberately: unmeasured set, guess costs #188. WARN in report = set to build fallback for.
 

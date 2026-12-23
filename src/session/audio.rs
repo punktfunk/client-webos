@@ -15,7 +15,8 @@ use anyhow::{bail, Result};
 use punktfunk_core::audio::{layout_for, AudioGapTracker, AudioLayout, AudioTier};
 
 use crate::core::media::{AudioFormat, AudioSink, Samples};
-use crate::platform::webos::ndl::OPUS_51_LAYOUT;
+use crate::platform::webos::ndl::{self, OPUS_51_LAYOUT};
+use crate::session::pump::AudioFeed;
 
 /// 48 kHz, 5 ms frames — punktfunk's fixed audio framing (see punktfunk-core's audio.rs docs and
 /// its `multistream_layout_roundtrips_with_channel_identity` test, the canonical reference for
@@ -52,6 +53,8 @@ pub struct AudioStage {
     /// second on a soft-float `SoC`. libopus overwrites what it uses, so the stale contents of the
     /// tail are never read.
     pcm: Box<[f32; SAMPLES_PER_FRAME * MAX_CHANNELS]>,
+    /// The session's mute, the host's included: the sink is fed silence of the same length.
+    muted: bool,
 }
 
 impl AudioStage {
@@ -105,10 +108,13 @@ impl AudioStage {
             f32: Vec::with_capacity(SAMPLES_PER_FRAME * MAX_CHANNELS * 2),
             last: 0,
             pcm: Box::new([0.0; SAMPLES_PER_FRAME * MAX_CHANNELS]),
+            muted: false,
         })
     }
+}
 
-    pub fn sink_name(&self) -> &'static str {
+impl AudioFeed for AudioStage {
+    fn sink_name(&self) -> &'static str {
         self.sink.name()
     }
 
@@ -116,8 +122,9 @@ impl AudioStage {
     ///
     /// Concealment sits in the hole BEFORE the packet, so its frames are stamped that many
     /// milliseconds earlier than the packet's own stamp. The SDL device takes them as one buffer;
-    /// NDL takes one Opus packet per call, so a re-encoded frame is fed on its own.
-    pub fn play(&mut self, seq: u32, pts_ns: u64, payload: &[u8]) -> Result<()> {
+    /// NDL takes one Opus packet per call, so a re-encoded frame is fed on its own. Muted, the
+    /// sink still gets every frame, silent: NDL paces the picture on its plane's stamps.
+    fn play(&mut self, seq: u32, pts_ns: u64, payload: &[u8]) -> Result<()> {
         // Destructured so the decode loop can hold `decoder`, `pcm` and `f32` at once.
         let Self {
             decoder,
@@ -129,10 +136,16 @@ impl AudioStage {
             channels,
             gaps,
             sink,
+            muted,
         } = self;
         let Some(decoder) = decoder.as_mut() else {
             // The TV decodes: concealment, layout and framing are all its business from here.
-            return sink.feed(Samples::Opus(payload), pts_ns);
+            let packet = if *muted {
+                ndl::silence(sink.format().channels())
+            } else {
+                payload
+            };
+            return sink.feed(Samples::Opus(packet), pts_ns);
         };
         let channels = *channels;
         let missing = gaps.missing_before(seq);
@@ -156,7 +169,10 @@ impl AudioStage {
             let frames = decoder
                 .decode_float(input, &mut pcm[..cap(i)], false)
                 .map_err(|e| anyhow::anyhow!("opus decode: {e}"))?;
-            let decoded = &pcm[..frames * channels];
+            let decoded = &mut pcm[..frames * channels];
+            if *muted {
+                decoded.fill(0.0);
+            }
             *last = decoded.len();
             if let Some(encoder) = reencoder.as_mut() {
                 let n = encoder
@@ -176,18 +192,23 @@ impl AudioStage {
         sink.feed(Samples::F32(f32), stamp(0))
     }
 
-    /// The sink's own queue depth in ms, where it knows one — NDL's plane lead, or the SDL ring's
-    /// fill. The one figure that says which side of a late-audio report to look at.
-    pub fn depth_ms(&self) -> Option<i64> {
-        self.sink.depth_ms()
+    /// The sink's own depth — NDL's plane lead, or the SDL ring's fill — says which side of a
+    /// late-audio report to look at. The last decoded frame's peak tells a host sending silence
+    /// from a speaker that plays nothing; forwarded Opus has none.
+    fn status(&mut self) -> String {
+        let depth = self
+            .sink
+            .depth_ms()
+            .map_or_else(|| "n/a".to_string(), |ms| format!("{ms}ms"));
+        let peak = self
+            .decoder
+            .as_ref()
+            .map_or(0.0, |_| self.pcm[..self.last].iter().fold(0f32, |m, &s| m.max(s.abs())));
+        format!("depth={depth}, peak={peak:.4}")
     }
 
-    /// Peak sample of the last decoded frame — a diagnostic that separates "the host is sending
-    /// silence" from "the speaker is not working". `None` where stereo Opus is forwarded undecoded.
-    pub fn peak(&self) -> Option<f32> {
-        self.decoder
-            .is_some()
-            .then(|| self.pcm[..self.last].iter().fold(0f32, |m, &s| m.max(s.abs())))
+    fn set_muted(&mut self, muted: bool) {
+        self.muted = muted;
     }
 }
 
@@ -294,5 +315,16 @@ mod tests {
         stage.play(0, 0, &packet).unwrap();
         assert_eq!(plane.0.lock().unwrap().as_slice(), &[packet.to_vec()]);
         assert!(AudioStage::new(plane, 6, 9).is_err());
+    }
+
+    /// Muted, the plane still gets a packet in time: silence in its own layout, never the wire's.
+    #[test]
+    fn a_muted_stage_feeds_the_plane_silence() {
+        let plane = Arc::new(Plane(Mutex::new(Vec::new())));
+        let mut stage = AudioStage::new(plane.clone(), 6, AudioLayout::Standard.wire()).unwrap();
+        stage.set_muted(true);
+        stage.play(0, 0, &[1, 2, 3]).unwrap();
+        let silence = crate::platform::webos::ndl::OPUS_51_SILENCE.to_vec();
+        assert_eq!(plane.0.lock().unwrap().as_slice(), &[silence]);
     }
 }

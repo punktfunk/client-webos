@@ -9,21 +9,19 @@ use super::overlay::{self, ConfirmDialog};
 use super::*;
 use crate::platform::webos::input::{webos_scancode_down as key_down, RemoteKey, RemoteKeys, WEBOS_EXIT_SCANCODE};
 use pf_client_core::menu_nav::MenuEvent;
+use punktfunk_core::client::Redial;
 use std::sync::Arc;
 
 mod events;
 mod hud;
 pub(super) mod live;
 
-/// How many times a lost link is dialled again before the menu, and the pause before each
-/// dial. The host lingers a dropped session for a reconnect; a link that is still down
-/// costs up to the connect budget (`budget::CONNECT`) per attempt, with the toast up the whole
-/// time and Back giving up.
-const RECONNECT_ATTEMPTS: u8 = 3;
-const RECONNECT_PAUSE: Duration = Duration::from_secs(1);
-/// A session that streamed this long earns the full attempt budget back: the count is for a
-/// link that keeps failing, not for every drop in an evening.
-const RECONNECT_RESET_AFTER: Duration = Duration::from_secs(60);
+/// How many dials one [`Redial`] budget makes, for the reconnect toast's count. Core owns the
+/// schedule.
+fn redial_tries() -> usize {
+    let (mut budget, now) = (Redial::default(), Instant::now());
+    std::iter::from_fn(|| budget.next(now)).count()
+}
 
 /// Everything the app holds across the menu and every stream.
 ///
@@ -53,7 +51,7 @@ struct App {
 }
 
 impl App {
-    /// SDL, the window, and the client identity.
+    /// SDL, the window, and the client identities.
     fn bring_up() -> Result<Self> {
         // Stops webOS's launcher intercepting Back/Guide as its own shortcut (see `gamepad.rs`'s
         // BTN_GUIDE mapping). Must be set before window creation — these hints only latch there.
@@ -68,6 +66,8 @@ impl App {
         sdl3::hint::set("SDL_WEBOS_ACCESS_POLICY_KEYS_GUIDE", "true");
         // Suppress webOS's launcher ribbon popping over the foregrounded app.
         sdl3::hint::set("SDL_WEBOS_ACCESS_POLICY_RIBBON", "false");
+        // On webOS 26 a pad's View button opens the LG Gaming Portal over the app without this.
+        sdl3::hint::set("SDL_WEBOS_ACCESS_POLICY_KEYACTION_LAUNCH_APP", "false");
         // Magic Remote sleeps pointer after 5m; streams need it awake (remote IS the host mouse).
         // Set to 24h to make idle sleep a non-event. A webOS fork hint.
         sdl3::hint::set("SDL_WEBOS_CURSOR_SLEEP_TIME", "86400000");
@@ -76,7 +76,8 @@ impl App {
         sdl3::hint::set("SDL_TOUCH_MOUSE_EVENTS", "0");
         // Same for a pen: muting pen events does not stop SDL synthesizing clicks from one.
         sdl3::hint::set("SDL_PEN_MOUSE_EVENTS", "0");
-        // Keep Bluetooth PlayStation pads on their simple reports, SDL2's default. SDL3 defaults this to on.
+        // SDL3 defaults this to on, for every Bluetooth PlayStation pad from its first moment.
+        // `pads::Pads::add` sets it again for the pads that are attached.
         sdl3::hint::set("SDL_JOYSTICK_ENHANCED_REPORTS", "0");
         let sdl = sdl3::init().map_err(|e| anyhow::anyhow!("SDL_Init: {e}"))?;
         let video = sdl.video().map_err(|e| anyhow::anyhow!("SDL video subsystem: {e}"))?;
@@ -85,11 +86,8 @@ impl App {
             .map_err(|e| anyhow::anyhow!("SDL gamepad subsystem: {e}"))?;
         let sdl_audio = sdl.audio().map_err(|e| anyhow::anyhow!("SDL audio subsystem: {e}"))?;
         tracing::info!("SDL video subsystem up (driver: {})", video.current_video_driver());
-        // Once per thread. native_mode read from connect thread; both fork entries touch compositor.
-        crate::platform::webos::device::probe_panel();
 
-        // SDL3 hangs modes off a `Display` instead of a bare index, and reports the rate as a float
-        // (59.94 is no longer rounded to 60 — see `SDL_DisplayMode`'s numerator/denominator pair).
+        // The app plane's mode: its size is the window's, its rate what Native dials at 60 Hz.
         let display_mode = video
             .get_primary_display()
             .and_then(|display| display.get_mode())
@@ -100,6 +98,9 @@ impl App {
             display_mode.h,
             display_mode.refresh_rate
         );
+        // Here on the SDL thread: the fork's calls touch the compositor, and the connect thread
+        // reads what they found.
+        crate::platform::webos::device::probe_panel(display_mode.refresh_rate);
 
         // The stream clears to alpha 0 for NDL's punch-through plane, and the window's EGL config
         // carries no alpha channel by default — without this every transparent clear composites
@@ -125,6 +126,8 @@ impl App {
         crate::platform::webos::input::mute_unused_events();
 
         let identity = store::load_or_create_identity().context("load_or_create_identity")?;
+        // Made here, before any worker asks for it. Without it this TV stays on P-256.
+        store::pq_identity_or_log();
         let fonts = pf_console_ui::theme::build_fonts().context("overlay fonts")?;
         Ok(Self {
             console_gl: None,
@@ -143,8 +146,9 @@ impl App {
     }
 
     /// One launch: the dial the menu joined (its first frame already waited out), the stream,
-    /// and each reconnect of a lost link (`RECONNECT_ATTEMPTS`). Leaves the reason on
-    /// [`Self::menu_notice`] when it ends badly.
+    /// and each redial of a lost link on core's [`Redial`] budget. A redial's ML-DSA-87 pin is
+    /// saved and dialled on by the next one. Leaves the reason on [`Self::menu_notice`] when it
+    /// ends badly.
     fn launch(
         &mut self,
         first_dial: Result<session::Connected>,
@@ -152,28 +156,29 @@ impl App {
         settings: &store::Settings,
         gamepad_auto: bool,
     ) -> Result<StreamOutcome> {
+        let mut target = target.clone();
         let mut first_dial = Some(first_dial);
         let mut connect_thread: Option<PendingConnect> = None;
-        let mut reconnects: u8 = 0;
+        let mut budget = Redial::default();
         loop {
             let dialled = match connect_thread.take() {
                 None => first_dial.take().expect("only the launch has no thread"),
                 Some(handle) => {
                     // A reconnect can be given up on from the remote; the launch was waited out by
                     // the shell, which read the remote itself.
-                    let gave_up = wait_for_dial(&handle, &mut self.events);
+                    let gave_up = wait_on(|| handle.is_finished(), &mut self.events);
                     if gave_up != DialWait::Done {
-                        tracing::info!("reconnect given up: {gave_up:?}");
                         drop(handle);
-                        if gave_up == DialWait::Quit {
-                            return Ok(StreamOutcome::Quit);
-                        }
-                        self.menu_notice = Some(pf_l10n::client::ended_lost().to_string());
-                        return Ok(StreamOutcome::ReturnToMenu);
+                        return Ok(self.give_up(gave_up));
                     }
                     // Joined BEFORE the window is cleared transparent, so the reconnect toast stays
                     // up across the handshake and NDL load instead of a black punch-through hole.
-                    let connected = handle.join().expect("connect thread panicked");
+                    let (joined, pq_pin) = handle.join();
+                    if let Some(pin) = pq_pin {
+                        store::keep_pq_pin(target.fingerprint, pin);
+                        target.pq = Some(pin);
+                    }
+                    let connected = joined.expect("connect thread panicked");
                     if connected.is_ok() {
                         // No menu is up to keep drawing: the toast holds until the first frame.
                         live::wait_first_frame();
@@ -183,45 +188,73 @@ impl App {
             };
             let connected = match dialled {
                 Ok(c) => c,
-                Err(e) if reconnects > 0 && reconnects < RECONNECT_ATTEMPTS => {
+                // A redial that failed asks the budget for the next wait.
+                Err(e) if budget.asked() > 0 => {
                     tracing::warn!("reconnect failed: {e:#}");
-                    reconnects += 1;
-                    connect_thread = Some(self.redial(reconnects, target, settings)?);
+                    let Some(wait) = budget.next(Instant::now()) else {
+                        self.menu_notice = Some(crate::core::errors::connect_notice(&e));
+                        return Ok(StreamOutcome::ReturnToMenu);
+                    };
+                    match self.redial(budget.asked(), wait, &target, settings)? {
+                        Ok(handle) => connect_thread = Some(handle),
+                        Err(gave_up) => return Ok(self.give_up(gave_up)),
+                    }
                     continue;
                 }
                 Err(e) => {
                     // Return to the menu with the reason on screen instead of `?`-ing the app down.
                     tracing::error!("session connect failed: {e:#}");
-                    self.menu_notice = Some(pf_l10n::client::dial_connect_failed(crate::core::errors::friendly(&e)));
+                    self.menu_notice = Some(crate::core::errors::connect_notice(&e));
                     return Ok(StreamOutcome::ReturnToMenu);
                 }
             };
-            let session_started = Instant::now();
+            budget.streamed(Instant::now());
             let game_picture = crate::platform::webos::game_picture::enter(settings.game_picture());
             let ended = self.stream(connected, settings, gamepad_auto);
             drop(game_picture);
             // A lost link is dialled again with the same target and settings, the toast up over
             // the (now empty) video plane while the handshake runs. Anything else ends here.
-            if session_started.elapsed() >= RECONNECT_RESET_AFTER {
-                reconnects = 0;
-            }
-            let again = ended.lost
+            let lost = ended.lost
                 && matches!(ended.outcome, StreamOutcome::ReturnToMenu)
-                && reconnects < RECONNECT_ATTEMPTS
                 && !QUIT_REQUESTED.load(Ordering::Relaxed);
-            if !again {
+            let wait = if lost { budget.next(Instant::now()) } else { None };
+            let Some(wait) = wait else {
                 return Ok(ended.outcome);
-            }
-            reconnects += 1;
+            };
             self.menu_notice = None;
-            connect_thread = Some(self.redial(reconnects, target, settings)?);
+            match self.redial(budget.asked(), wait, &target, settings)? {
+                Ok(handle) => connect_thread = Some(handle),
+                Err(gave_up) => return Ok(self.give_up(gave_up)),
+            }
         }
     }
 
-    /// Puts the reconnect toast up over the emptied video plane and starts dial `attempt`.
-    fn redial(&mut self, attempt: u8, target: &ConnectTarget, settings: &store::Settings) -> Result<PendingConnect> {
-        tracing::warn!("connection lost — reconnecting ({attempt}/{RECONNECT_ATTEMPTS})");
-        let text = pf_l10n::console::console_notice_reconnecting_attempt(attempt, RECONNECT_ATTEMPTS);
+    /// A redial given up on from the remote or by a quit. Back leaves the lost link's notice on
+    /// the menu.
+    fn give_up(&mut self, why: DialWait) -> StreamOutcome {
+        tracing::info!("reconnect given up: {why:?}");
+        if why == DialWait::Quit {
+            return StreamOutcome::Quit;
+        }
+        self.menu_notice = Some(pf_l10n::client::ended_lost().to_string());
+        StreamOutcome::ReturnToMenu
+    }
+
+    /// Puts the reconnect toast up over the emptied video plane, waits `wait` reading the remote,
+    /// then starts dial `attempt`. `Err` is a give-up during the wait.
+    fn redial(
+        &mut self,
+        attempt: u32,
+        wait: Duration,
+        target: &ConnectTarget,
+        settings: &store::Settings,
+    ) -> Result<Result<PendingConnect, DialWait>> {
+        let max = redial_tries();
+        tracing::warn!(
+            "connection lost — reconnecting ({attempt}/{max}) in {} s",
+            wait.as_secs()
+        );
+        let text = pf_l10n::console::console_notice_reconnecting_attempt(attempt, max);
         let frame = overlay::frame(
             &mut self.console_gl,
             &self.window,
@@ -234,15 +267,18 @@ impl App {
             },
         );
         overlay::drawn(frame, &mut false);
-        std::thread::sleep(RECONNECT_PAUSE);
-        spawn_connect(self.identity.clone(), target.clone(), settings.clone())
+        let since = Instant::now();
+        Ok(match wait_on(|| since.elapsed() >= wait, &mut self.events) {
+            DialWait::Done => Ok(spawn_connect(self.identity.clone(), target.clone(), settings.clone())?),
+            gave_up => Err(gave_up),
+        })
     }
 }
 
 /// How a reconnect wait ended.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DialWait {
-    /// The handshake finished; join it.
+    /// The handshake finished, or the pause before a dial ran out.
     Done,
     /// Back or the EXIT gesture: give up and return to the menu.
     Cancel,
@@ -250,14 +286,14 @@ enum DialWait {
     Quit,
 }
 
-/// Waits for a reconnect's handshake with the toast up, reading input meanwhile. A give-up drops
-/// the `PendingConnect`, which cancels the attempt and leaves a joiner to tear down whatever it
-/// built.
-fn wait_for_dial(handle: &PendingConnect, events: &mut sdl3::EventPump) -> DialWait {
+/// Waits until `done` with the reconnect toast up, reading input meanwhile. A give-up during a
+/// handshake drops the `PendingConnect`, which cancels the attempt and leaves a joiner to tear
+/// down whatever it built.
+fn wait_on(mut done: impl FnMut() -> bool, events: &mut sdl3::EventPump) -> DialWait {
     let mut exit_held = key_down(WEBOS_EXIT_SCANCODE);
     let mut remote_keys = RemoteKeys::default();
     loop {
-        if handle.is_finished() {
+        if done() {
             return DialWait::Done;
         }
         if QUIT_REQUESTED.load(Ordering::Relaxed) {
@@ -295,6 +331,8 @@ fn wait_for_dial(handle: &PendingConnect, events: &mut sdl3::EventPump) -> DialW
 pub(super) fn run_inner() -> Result<()> {
     crate::platform::webos::game_picture::recover();
     let mut app = App::bring_up()?;
+    adopt_last_host();
+    let (mut first, mut played, mut streamed) = (true, None, None);
     // The loop's value is the exit action owed on the way out — see the single fire site
     // below it, which is the only reason this is a `break`-with-value rather than a `return`.
     let exit_plan = loop {
@@ -305,8 +343,14 @@ pub(super) fn run_inner() -> Result<()> {
             &app.game_controller,
             &mut app.pads,
             &app.identity,
-            app.menu_notice.take(),
+            console_flow::Opening {
+                notice: app.menu_notice.take(),
+                first,
+                played,
+                streamed,
+            },
         )?;
+        first = false;
         // A `let ... else` can't bind out of its own else arm, and the quit case is exactly
         // where the value is.
         let ConnectOutcome {
@@ -332,6 +376,10 @@ pub(super) fn run_inner() -> Result<()> {
             }
         };
         tracing::debug!("settings: {settings:?}");
+        played = Some(target.fingerprint);
+        if connected.is_ok() {
+            streamed = played;
+        }
         match app.launch(connected, &target, &settings, gamepad_auto)? {
             StreamOutcome::Quit => break exit_plan,
             StreamOutcome::ReturnToMenu => {}
@@ -352,6 +400,23 @@ pub(super) fn run_inner() -> Result<()> {
     }
     tracing::info!("punktfunk-webos exiting cleanly");
     Ok(())
+}
+
+/// Saves the start screen's one-time move to the shared rule
+/// ([`Persisted::adopt_last_host_as_default`](store::Persisted::adopt_last_host_as_default)).
+fn adopt_last_host() {
+    let mut state = store::load();
+    if !state.adopt_last_host_as_default() {
+        return;
+    }
+    tracing::info!(
+        default = ?state.settings.default_host,
+        start_in = %state.settings.start_in,
+        "start: the last host is read once"
+    );
+    if let Err(e) = store::save(&state) {
+        tracing::warn!("start: the default host was not saved: {e:#}");
+    }
 }
 
 /// How one stream ended.
@@ -416,6 +481,8 @@ struct Stream {
     /// Rising-edge polls, seeded from live key state — see [`App::stream`].
     home_held: bool,
     exit_held: bool,
+    /// When a pad button last came up, for [`Stream::pad_made`].
+    pad_released: Option<Instant>,
     /// Remote-key presses, set by the event arm and consumed once a tick. SDL3 gives the colour
     /// keys no scancode; state-array bits latch for the session (see `RemoteKey`).
     green_pressed: bool,
@@ -426,8 +493,8 @@ struct Stream {
     focused: bool,
     /// Whether last tick already released for the open dialog.
     input_suspended: bool,
-    /// A dial tap of Guide or QAM still owes its release: `(bit, pad, due)`.
-    tap_up: Option<(u32, u8, Instant)>,
+    /// Guide and Quick Access edges the dial and the pad shortcuts still owe the host.
+    owed: pf_client_core::shortcuts::OwedEdges,
 
     // ---- the dial and the stop dialog ---------------------------------------------------------
     /// "Stop streaming?" — 0 = "Disconnect" focused, 1 = "Cancel" (default on open — safer).

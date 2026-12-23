@@ -35,6 +35,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
+use punktfunk_core::quic::Codec;
 
 use super::device::{self, NdlGeneration};
 // Polled, not blocked on: every wait here is for a callback on NDL's own thread.
@@ -42,10 +43,10 @@ use super::poll_until;
 
 #[cfg(test)]
 pub use v2::OPUS_51_SILENCE;
-pub use v2::{NdlVideo, OPUS_51_LAYOUT};
+pub use v2::{silence, NdlSink, NdlVideo, OPUS_51_LAYOUT};
 
-/// `NDL_VIDEO_TYPE` values this client can request (matches the codec the host's
-/// `Welcome` resolved — see `punktfunk_core::quic::CODEC_*`).
+/// `NDL_VIDEO_TYPE` values this client can request: the codecs of `punktfunk_core::quic::Codec`
+/// that NDL decodes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NdlCodec {
     H264,
@@ -67,12 +68,13 @@ impl NdlCodec {
         self != Self::H264
     }
 
-    pub fn from_wire(codec: u8) -> Option<Self> {
+    /// The NDL type for `codec`. `None` for `PyroWave`: NDL has no decoder for it.
+    pub fn from_codec(codec: Codec) -> Option<Self> {
         match codec {
-            punktfunk_core::quic::CODEC_H264 => Some(Self::H264),
-            punktfunk_core::quic::CODEC_HEVC => Some(Self::H265),
-            punktfunk_core::quic::CODEC_AV1 => Some(Self::Av1),
-            _ => None,
+            Codec::H264 => Some(Self::H264),
+            Codec::H265 => Some(Self::H265),
+            Codec::Av1 => Some(Self::Av1),
+            Codec::PyroWave => None,
         }
     }
 }
@@ -542,7 +544,7 @@ pub fn app_id() -> String {
 }
 
 /// Process-wide NDL teardown, after every decode session has dropped. Session exits reach it
-/// through [`defer_teardown`].
+/// through [`defer_teardown`]; a mid-stream reload calls it between its unload and its next load.
 pub fn quit() {
     if !INIT_DONE.swap(false, Ordering::SeqCst) {
         return;

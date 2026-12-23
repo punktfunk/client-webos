@@ -110,7 +110,7 @@ fn system_info() -> &'static str {
 pub fn sdk_version() -> Option<(u32, u32)> {
     static SDK_VERSION: OnceLock<Option<(u32, u32)>> = OnceLock::new();
     *SDK_VERSION.get_or_init(|| {
-        if let Some(over) = crate::logger::webos_sdk_override() {
+        if let Some(over) = crate::logger::launch_param("webos_sdk") {
             if let Some(v) = parse_sdk_version(over) {
                 tracing::info!("webOS SDK version overridden at launch: {over}");
                 return Some(v);
@@ -206,17 +206,22 @@ struct Panel {
 
 /// The panel SIZE only. Probed once on the SDL thread by [`probe_panel`].
 ///
-/// The rate is not cached; `native_mode` doesn't dial it, so a cached value would mislead
-/// future readers. It is logged at probe time only.
+/// The fork's panel rate is a whole number from the TV's config and is only logged: `native_mode`
+/// dials [`NATIVE_MHZ`].
 ///
 /// `Some(None)` is "fork was asked, could not answer"; `None` is "not probed yet".
 static PANEL_SIZE: OnceLock<Option<(u32, u32)>> = OnceLock::new();
 
-/// Probes the SDL fork for the panel's real size and rate, caching the size for [`native_mode`].
+/// The rate [`native_mode`] dials, in millihertz. Set beside [`PANEL_SIZE`].
+static NATIVE_MHZ: OnceLock<u32> = OnceLock::new();
+
+/// Probes the SDL fork for the panel's real size and rate, caching the size for [`native_mode`],
+/// and with it the rate to dial. `plane_hz` is the app plane's rate from SDL's display mode.
 ///
 /// **Call once from the SDL video thread, after the video subsystem is up.** Both fork calls
 /// read compositor state, and [`native_mode`] runs on the connect thread — thus the cache.
-pub fn probe_panel() {
+pub fn probe_panel(plane_hz: f32) {
+    let _ = NATIVE_MHZ.set(native_millihz(plane_hz));
     let probed = sdl_webos_panel();
     let _ = PANEL_SIZE.set(probed.size);
     match probed.size {
@@ -248,6 +253,17 @@ fn sdl_webos_panel() -> Panel {
     }
 }
 
+/// The rate Native dials, in millihertz: `plane_hz` where that rounds to 60, 59.94 say, and a
+/// whole 60 anywhere else.
+fn native_millihz(plane_hz: f32) -> u32 {
+    let mhz = (plane_hz * 1000.0).round() as u32;
+    if (59_500..60_500).contains(&mhz) {
+        mhz
+    } else {
+        60_000
+    }
+}
+
 /// The panel's own stream mode — what the shared settings document's `0` ("Native") and
 /// `match_window` resolve to at connect, as the desktop clients resolve them to the monitor.
 ///
@@ -255,10 +271,9 @@ fn sdl_webos_panel() -> Panel {
 /// `getSystemInfo`'s `UHD` flag as before; an unanswered query reads as 1080p, which streams
 /// rather than failing the handshake with a 0×0 request.
 ///
-/// The rate stays 60 even where the fork reports otherwise, and deliberately: it is the plane
-/// rate the compositor drives and the shipped default, and 120 remains something the user picks
-/// rather than something a 120 Hz panel starts dialling on its own. The measured rate is logged
-/// by [`probe_panel`] either way.
+/// The rate is the app plane's exact one while that is a 60 Hz rate ([`native_millihz`]). It
+/// stays 60 where the plane or the panel runs faster: 120 is something the user picks, never
+/// something a 120 Hz panel starts dialling on its own.
 pub fn native_mode() -> punktfunk_core::config::Mode {
     let probed = PANEL_SIZE.get().copied().unwrap_or_else(|| {
         // Not expected; `runtime::stream`'s bring-up probes before this runs. Worth a warn because
@@ -275,13 +290,9 @@ pub fn native_mode() -> punktfunk_core::config::Mode {
             (1920, 1080)
         }
     });
-    tracing::info!("native mode {width}x{height}@60");
-    punktfunk_core::config::Mode {
-        width,
-        height,
-        refresh_hz: 60,
-        refresh_mhz: 0,
-    }
+    let mhz = NATIVE_MHZ.get().copied().unwrap_or(60_000);
+    tracing::info!("native mode {width}x{height}@{}", punktfunk_core::config::hz_label(mhz));
+    punktfunk_core::config::Mode::exact(width, height, mhz)
 }
 
 /// SoC/board codename (`/etc/prefs/properties/machineName`, e.g. `m16p`, `k5lp`), read only for
@@ -349,7 +360,7 @@ pub fn ndl_generation() -> NdlGeneration {
 }
 
 /// What this device may offer, from [`ndl_generation`]. Published once through
-/// `core::caps::install` so the wire, the UI and settings load can't disagree.
+/// `services::tv_store::install` so the wire, the UI and settings load can't disagree.
 pub fn video_caps() -> VideoCaps {
     match ndl_generation() {
         // Decoder-wide, NOT clamped to the Opus plane's stereo: the plane is one of two audio
@@ -423,7 +434,23 @@ pub fn clock_ticks_per_sec() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{config_digits, ui_tag};
+    use super::{config_digits, native_millihz, ui_tag};
+
+    /// A 60 Hz plane is dialled at its exact rate. A faster panel is still dialled at 60, and so
+    /// is a compositor that states no rate.
+    #[test]
+    fn native_dials_the_exact_rate_of_a_60_hz_plane() {
+        for (plane_hz, mhz) in [
+            (59.94, 59_940),
+            (60.0, 60_000),
+            (0.0, 60_000),
+            (50.0, 60_000),
+            (119.88, 60_000),
+            (120.0, 60_000),
+        ] {
+            assert_eq!(native_millihz(plane_hz), mhz, "{plane_hz}");
+        }
+    }
 
     #[test]
     fn a_config_number_is_read_quoted_or_bare() {

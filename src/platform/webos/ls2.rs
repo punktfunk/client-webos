@@ -116,6 +116,8 @@ struct CallCtx {
     call: Call,
     /// Latched by the first `106` refusal to this kind of call: see [`on_reply`].
     unavailable: AtomicBool,
+    /// Latched by the first refusal of any kind to this kind of call.
+    refused: AtomicBool,
     /// Calls accepted by the hub whose reply has not been dispatched yet.
     pending: AtomicU32,
 }
@@ -145,6 +147,7 @@ unsafe extern "C" fn on_reply(_sh: Handle, reply: Message, ctx: *mut c_void) -> 
         unsafe { CStr::from_ptr(payload) }.to_string_lossy()
     };
     if !text.contains("\"returnValue\":true") {
+        ctx.refused.store(true, Ordering::Relaxed);
         // An address with no HID write path answers every single report with `106` ("Device with
         // supplied address is not available"). Latch it on this bus — one pad per bus, so another
         // pad's sender keeps going — and treat the refusals after the first as noise.
@@ -219,6 +222,7 @@ impl Bus {
             [Call::SendReport, Call::StopSniff, Call::StartSniff].map(|call| CallCtx {
                 call,
                 unavailable: AtomicBool::new(false),
+                refused: AtomicBool::new(false),
                 pending: AtomicU32::new(0),
             }),
         );
@@ -234,6 +238,11 @@ impl Bus {
     /// address has no HID write path, so every later report would fail too.
     pub fn device_unavailable(&self) -> bool {
         self.calls.iter().any(|c| c.unavailable.load(Ordering::Relaxed))
+    }
+
+    /// Whether the hub has refused any call on this bus. Latched.
+    pub fn refused(&self) -> bool {
+        self.calls.iter().any(|c| c.refused.load(Ordering::Relaxed))
     }
 
     /// Fires one call; the reply is counted by [`on_reply`] when [`pump`](Self::pump) runs.

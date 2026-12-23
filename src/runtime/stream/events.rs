@@ -24,6 +24,9 @@ impl Stream {
         if mouse::is_touch_emulated(&event) {
             return ControlFlow::Continue(());
         }
+        if matches!(event, Event::GamepadButtonUp { .. }) {
+            self.pad_released = Some(now);
+        }
         // Which SDL events are the compositor's echo of input this app already read off
         // evdev. Owning the pointer node is the whole answer for buttons — it's decided
         // in `evdev` (Capture, and whether the keyboard shares the node), so it isn't
@@ -105,13 +108,11 @@ impl Stream {
             Event::GamepadRemoved { which, .. } => {
                 if let Some(mut slot) = cx.pads.remove(which) {
                     cx.pads.publish_routes(&self.pad_routes);
-                    // A dial tap's owed release would re-create the removed pad on the host.
-                    if self.tap_up.is_some_and(|(_, pad, _)| pad == slot.index) {
-                        self.tap_up = None;
-                    }
                     // An unplugged pad sends no releases: lift what the host holds, then
-                    // free the index so a replug or another pad can take it.
-                    live::flush_shortcuts(cx.connected, cx.settings, &mut slot);
+                    // free the index so a replug or another pad can take it. No edge stays
+                    // owed: one sent later would re-create the removed pad on the host.
+                    live::flush_shortcuts(cx.connected, cx.settings, &mut self.owed, &mut slot);
+                    live::send_all(cx.connected, self.owed.flush(Some(slot.index)));
                     slot.release_held(cx.connected);
                     cx.connected.send_input(&gamepad::remove_event(slot.index));
                     // Handing a vanished pad back can wait on a Bluetooth reply or a card
@@ -312,10 +313,7 @@ impl Stream {
                         self.pad_button(cx, id, bit, false);
                     }
                 }
-                Out::Fire(action, phase) => {
-                    let pad = cx.pads.get_mut(id).map_or(0, |slot| slot.index);
-                    self.pad_shortcut(cx, pad, &action, phase)?;
-                }
+                Out::Fire(action, phase) => self.pad_shortcut(cx, id, &action, phase)?,
             }
         }
         ControlFlow::Continue(())

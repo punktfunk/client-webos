@@ -47,6 +47,34 @@ pub(crate) const SONY_VID: u16 = 0x054c;
 pub(crate) const DUALSENSE_PID: u16 = 0x0ce6;
 pub(crate) const DUALSENSE_EDGE_PID: u16 = 0x0df2;
 
+/// A pad a raw output route writes to, by the ids every route to it reports.
+#[derive(Clone, Copy)]
+pub(crate) struct Pad {
+    vendor: u16,
+    products: &'static [u16],
+    /// A lowercase fragment of the name, for a record whose ids do not match.
+    pub(crate) name: Option<&'static str>,
+}
+
+impl Pad {
+    pub(crate) fn is(self, vendor: u16, product: u16) -> bool {
+        vendor == self.vendor && self.products.contains(&product)
+    }
+}
+
+pub(crate) const DUALSENSE: Pad = Pad {
+    vendor: SONY_VID,
+    products: &[DUALSENSE_PID, DUALSENSE_EDGE_PID],
+    name: Some("dualsense"),
+};
+
+/// Nintendo's Pro Controller only: `kind_for` takes a Joy-Con pair (product `0x2008`) as one too.
+pub(crate) const SWITCH_PRO: Pad = Pad {
+    vendor: 0x057e,
+    products: &[0x2009],
+    name: None,
+};
+
 /// The kind to present for a pad SDL has already identified from its controller database, or
 /// `None` to leave the choice to the host.
 ///

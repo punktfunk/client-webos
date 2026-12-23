@@ -31,6 +31,9 @@ fn main() {
 
     // Object must come AFTER libstd in link order (so linker pulls glibc shim symbols).
     println!("cargo:rustc-link-arg={obj}");
+    // The shim's dlsym lives in libdl below glibc 2.34. Named after the object, so
+    // --as-needed keeps it.
+    println!("cargo:rustc-link-arg=-ldl");
     println!("cargo:rerun-if-changed=src/platform/webos/glibc_compat_shim.c");
 
     // SDL3's prefix lies outside the sysroot (buildroot's pkg-config breaks on external .pc files),
