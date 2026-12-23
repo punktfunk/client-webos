@@ -270,6 +270,8 @@ pub(super) fn run(
     let ui = overlay::look(&settings);
     let step = Step::default();
     let (meta, pattern) = frame(step, stored);
+    // The mode an HDR stream runs in: each mode can tone-map differently.
+    let _game_picture = crate::platform::webos::game_picture::enter(settings.game_picture());
     let playback = Playback::start(meta, pattern)
         .inspect_err(|e| tracing::warn!("HDR calibration playback: {e:#}"))
         .ok();
