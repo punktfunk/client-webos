@@ -152,6 +152,9 @@ fn crc32_le(bytes: impl IntoIterator<Item = u8>) -> u32 {
 /// them: `0005` is Bluetooth, `0003` is USB. Everything this address reaches — `sendData` and the
 /// whole audio lane — goes through `bluetooth2`, which a wired pad is not on, so
 /// handing one back would claim the coils for a transport that cannot carry them.
+///
+/// On the CX this is the reversed address, which the service refuses (`proc_input::link_address`).
+/// Left so: a report that lands may switch the pad to a mode that kernel's driver cannot read.
 fn bluetooth_address(block: &str) -> Option<String> {
     proc_input::is_bluetooth(block)
         .then(|| proc_input::uniq(block))

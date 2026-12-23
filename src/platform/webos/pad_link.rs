@@ -137,15 +137,18 @@ fn run(stop: &AtomicBool) {
 
 /// Bluetooth addresses of the attached gamepads, from `/proc/bus/input/devices`.
 ///
-/// A gamepad is a node with a joystick handler (`jsN`); that also skips a pad's touchpad and motion
-/// nodes, which share its address. `I: Bus=0005` is Bluetooth — a wired pad publishes its MAC in
-/// `U: Uniq=` too, so the address alone would claim a link that is not there.
+/// A gamepad is a node with a joystick handler (`jsN`) or, on a kernel without joydev (the CX), with
+/// gamepad buttons; that also skips a pad's touchpad and motion nodes, which share its address.
+/// `I: Bus=0005` is Bluetooth — a wired pad publishes its MAC in `U: Uniq=` too, so the address
+/// alone would claim a link that is not there.
 pub fn bluetooth_pads(devices: &str) -> Vec<String> {
     use super::proc_input;
     let mut out = Vec::new();
     for record in proc_input::records(devices) {
-        let joystick = proc_input::handlers(record).any(|h| h.starts_with("js"));
-        if let (true, true, Some(address)) = (proc_input::is_bluetooth(record), joystick, proc_input::uniq(record)) {
+        let gamepad =
+            proc_input::handlers(record).any(|h| h.starts_with("js")) || proc_input::has_gamepad_buttons(record);
+        let address = proc_input::link_address(record);
+        if let (true, true, Some(address)) = (proc_input::is_bluetooth(record), gamepad, address) {
             if !out.contains(&address) {
                 out.push(address);
             }
@@ -165,6 +168,7 @@ mod tests {
         let devices = "\
 I: Bus=0005 Vendor=054c Product=0ce6 Version=8100
 N: Name=\"DualSense Wireless Controller\"
+P: Phys=20:28:bc:0a:0b:0c
 U: Uniq=A0:AB:51:12:34:56
 H: Handlers=event14 js0
 
@@ -189,5 +193,26 @@ U: Uniq=
 H: Handlers=kbd event2
 ";
         assert_eq!(bluetooth_pads(devices), vec!["a0:ab:51:12:34:56", "98:7a:14:00:11:22"]);
+    }
+
+    /// The CX (webOS 5.6): no `jsN` handler, and `Uniq` is the address byte-reversed.
+    #[test]
+    fn a_kernel_without_joydev_still_lists_the_pad() {
+        let devices = "\
+I: Bus=0005 Vendor=054c Product=0ce6 Version=0100
+N: Name=\"DualSense Wireless Controller\"
+P: Phys=A0:AB:51:12:34:56
+U: Uniq=56:34:12:51:AB:A0
+H: Handlers=event12
+B: KEY=3fff0000 0 0 0 0 0 0 0 0 0
+
+I: Bus=0005 Vendor=046d Product=b35b Version=0011
+N: Name=\"Keyboard\"
+P: Phys=11:22:33:44:55:66
+U: Uniq=66:55:44:33:22:11
+H: Handlers=kbd event13
+B: KEY=7 ff9f207a c14057ff febeffdf ffefffff ffffffff fffffffe
+";
+        assert_eq!(bluetooth_pads(devices), vec!["a0:ab:51:12:34:56"]);
     }
 }
