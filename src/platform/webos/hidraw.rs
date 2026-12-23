@@ -47,7 +47,7 @@ struct DevInfo {
     product: i16,
 }
 
-/// An open `/dev/hidraw*` for a wired pad.
+/// An open `/dev/hidraw*`.
 pub struct Hidraw {
     fd: libc::c_int,
     /// Kept for the log line that says which node was claimed; nodes are not stable across replug.
@@ -82,6 +82,22 @@ impl Hidraw {
                 (node, uniq)
             })
             .collect()
+    }
+
+    /// The Bluetooth device at `address` (lowercase), opened for reading only.
+    pub fn bluetooth(address: &str) -> Option<Self> {
+        (0..MAX_NODES)
+            .filter_map(|n| Self::open(&format!("/dev/hidraw{n}"), libc::O_RDONLY))
+            .find(|node| node.uniq().as_deref() == Some(address))
+    }
+
+    /// This node as a `poll` entry that waits for the next report.
+    pub fn readable(&self) -> libc::pollfd {
+        libc::pollfd {
+            fd: self.fd,
+            events: libc::POLLIN,
+            revents: 0,
+        }
     }
 
     /// The device's `Uniq` (a `DualSense`'s MAC), lowercased.
