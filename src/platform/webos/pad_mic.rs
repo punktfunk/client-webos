@@ -2,27 +2,27 @@
 //!
 //! The pad's UAC card has a capture side next to the playback one [`super::usb_audio`] writes: a
 //! stereo mic pair on a pad itself, mono on some adapters that present one. `PulseAudio` mints no
-//! source for it, so it is opened directly, like the playback side. Started only while the shared
-//! `mic_enabled` setting is on, as on every other client.
+//! source for it, so it is opened directly, like the playback side. Started only while the TV's
+//! own `webos.pad_mic` setting is on.
 //!
 //! One pad feeds the uplink at a time: the host decodes a single mono stream, and two encoders
 //! with their own `seq` would interleave into noise.
 //!
-//! The pad's mute state is the pad's own: its input reports say whether its mic is muted, and no
-//! frame goes out while it is — nor before the first report says it is not. Nothing on the host
-//! acts on the mute button, so a press is answered here by asking the pad for the opposite state
-//! (mute LED and hardware mic mute, as `hid-playstation` sets them). The pad's state is otherwise
-//! left as found, at start and at exit.
+//! No frame goes out unless the pad itself reports its mic live ([`Mute`]), the host grants the
+//! mic, and the app has focus.
 
 use std::ffi::{c_char, c_int, c_ulong, c_void, CStr, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use punktfunk_core::audio::mic::{MicEncoder, FRAME_SAMPLES};
 use punktfunk_core::client::NativeClient;
+use punktfunk_core::quic::GRANT_MIC;
 
-use super::dl;
+use super::hidraw::Hidraw;
+use super::{dl, gamepad};
 
 const ASOUND_LIB: &CStr = c"libasound.so.2";
 
@@ -56,7 +56,7 @@ const OUT_POWER_SAVE: usize = 10;
 const POWER_SAVE_MIC_MUTE: u8 = 0x10;
 
 /// The longest the capture side waits for the playback side's open — see [`spawn`].
-const PLAYBACK_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+const PLAYBACK_WAIT: Duration = Duration::from_secs(1);
 
 /// Whether a pad already feeds the uplink this session.
 static TAKEN: AtomicBool = AtomicBool::new(false);
@@ -193,71 +193,83 @@ fn to_mono(interleaved: &[i16], channels: usize) -> impl Iterator<Item = f32> + 
     })
 }
 
-/// The pad's hidraw node, read for its mute button and mic-muted state, written to answer a press.
-/// Every reader of a hidraw node gets every report, so this takes nothing from the other readers.
-struct PadMute {
-    fd: libc::c_int,
-    held: bool,
+/// How long the pad gets to answer a press of its mute button before this asks for the change.
+/// Where `hid-playstation` drives the pad, the kernel answers within a few reports.
+const PRESS_SETTLE: Duration = Duration::from_millis(100);
+
+/// The pad's mic state from its input reports, and the press of its mute button still unanswered.
+///
+/// The kernel may or may not act on the button, and a second toggle would undo the first. So a
+/// press only sets what the pad should report next, and [`Self::due`] asks for it if the pad has
+/// not got there by itself.
+#[derive(Default)]
+struct Mute {
+    button: bool,
     /// The pad's own state, from its latest report; `None` until one arrives.
     muted: Option<bool>,
+    press: Option<Press>,
 }
 
-impl PadMute {
-    fn open(path: &str) -> Option<Self> {
-        let c_path = CString::new(path).ok()?;
-        // SAFETY: `c_path` is NUL-terminated and outlives the call.
-        let fd = unsafe { libc::open(c_path.as_ptr(), libc::O_RDWR | libc::O_NONBLOCK | libc::O_CLOEXEC) };
-        (fd >= 0).then_some(Self {
-            fd,
-            held: false,
-            muted: None,
-        })
+struct Press {
+    /// What the press asks for.
+    mute: bool,
+    at: Instant,
+    asked: bool,
+}
+
+impl Mute {
+    fn observe(&mut self, state: &MuteState, now: Instant) {
+        if state.held && !self.button && self.muted.is_some() {
+            self.press = Some(Press {
+                mute: !self.holds(),
+                at: now,
+                asked: false,
+            });
+        }
+        self.button = state.held;
+        self.muted = Some(state.muted);
+        self.press = self.press.take().filter(|press| press.mute != state.muted);
     }
 
-    /// Reads every queued report and answers a press of the mute button. Returns `Some(muted)`
-    /// when the state it asked for changed, for the log.
-    fn update(&mut self) -> Option<bool> {
-        let mut buf = [0u8; 64];
-        let mut pressed = false;
-        loop {
-            // SAFETY: `buf` is a live local of the length passed; the descriptor is open.
-            let n = unsafe { libc::read(self.fd, buf.as_mut_ptr().cast(), buf.len()) };
-            let Ok(len) = usize::try_from(n) else { break };
-            if len == 0 {
-                break;
-            }
-            if let Some(state) = mute_state(&buf[..len]) {
-                pressed |= state.held && !self.held;
-                self.held = state.held;
-                self.muted = Some(state.muted);
-            }
-        }
-        let muted = !self.muted?;
-        if !pressed {
+    /// The state to ask the pad for, once per press.
+    fn due(&mut self, now: Instant) -> Option<bool> {
+        let press = self.press.as_mut()?;
+        if press.asked || now.duration_since(press.at) < PRESS_SETTLE {
             return None;
         }
-        let report = mute_report(muted);
-        // SAFETY: `report` is a live local; the descriptor is open.
-        let n = unsafe { libc::write(self.fd, report.as_ptr().cast(), report.len()) };
-        if usize::try_from(n).ok() != Some(report.len()) {
-            tracing::debug!("pad mic: mute report not written");
-            return None;
-        }
-        // Until the pad's next report confirms it.
-        self.muted = Some(muted);
-        Some(muted)
+        press.asked = true;
+        Some(press.mute)
     }
 
-    /// Whether frames must be held back: muted, or not yet known.
+    /// Whether frames must be held back: muted, not yet known, or a press to mute not yet
+    /// confirmed by the pad.
     fn holds(&self) -> bool {
-        self.muted != Some(false)
+        self.muted != Some(false) || self.press.as_ref().is_some_and(|press| press.mute)
     }
 }
 
-impl Drop for PadMute {
-    fn drop(&mut self) {
-        // SAFETY: the descriptor came from `open` and is closed exactly once.
-        unsafe { libc::close(self.fd) };
+/// Reads every report queued on the pad's `node` into `mute` and answers a press that is due.
+fn follow(node: &Hidraw, mute: &mut Mute) {
+    let mut buf = [0u8; 64];
+    loop {
+        match node.read_report(&mut buf) {
+            Ok(Some(len)) => {
+                if let Some(state) = mute_state(&buf[..len]) {
+                    mute.observe(&state, Instant::now());
+                }
+            }
+            Ok(None) => break,
+            // The pad's state is unknown again, which holds the mic.
+            Err(_) => {
+                *mute = Mute::default();
+                return;
+            }
+        }
+    }
+    if let Some(muted) = mute.due(Instant::now()) {
+        if let Err(e) = node.write_report(&mute_report(muted)) {
+            tracing::debug!("pad mic: mute report not written: {e:#}");
+        }
     }
 }
 
@@ -289,6 +301,20 @@ fn mute_report(muted: bool) -> [u8; OUTPUT_REPORT_LEN] {
 /// Releases the uplink when the capture thread ends, whichever way it ends.
 struct Claim;
 
+impl Claim {
+    /// Waits for the uplink until this pad has it, so a second pad takes over when the first
+    /// leaves. `None` once `stop` is raised.
+    fn wait(stop: &AtomicBool) -> Option<Self> {
+        while !stop.load(Ordering::Relaxed) {
+            if !TAKEN.swap(true, Ordering::AcqRel) {
+                return Some(Self);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        None
+    }
+}
+
 impl Drop for Claim {
     fn drop(&mut self) {
         TAKEN.store(false, Ordering::Release);
@@ -296,8 +322,8 @@ impl Drop for Claim {
 }
 
 /// Starts capturing pad `pad`'s microphone on `card` onto the session's mic uplink, its mute
-/// state read off the hidraw node at `node`, or `None` when another pad already feeds the uplink
-/// or the thread cannot start. A card that refuses capture is logged by the thread and ends it.
+/// state read off the hidraw node at `node`. `focused` says whether the app is in front. A card
+/// that refuses capture is logged by the thread and ends it.
 ///
 /// `playback` is raised once the card's playback side has tried its open. Capture waits for it
 /// (at most [`PLAYBACK_WAIT`]): a capture stream opened first can leave the card refusing the
@@ -309,35 +335,33 @@ pub fn spawn(
     node: String,
     pad: u8,
     playback: Option<Arc<AtomicBool>>,
+    focused: fn() -> bool,
 ) -> Option<std::thread::JoinHandle<()>> {
-    if TAKEN.swap(true, Ordering::AcqRel) {
-        return None;
-    }
-    let spawned = std::thread::Builder::new().name("pad-mic".into()).spawn(move || {
-        let _claim = Claim;
-        if let Some(playback) = &playback {
-            wait_for(playback, &stop);
-        }
-        capture(&client, &stop, card, &node, pad);
-    });
-    match spawned {
-        Ok(thread) => Some(thread),
-        Err(_) => {
-            TAKEN.store(false, Ordering::Release);
-            None
-        }
-    }
+    std::thread::Builder::new()
+        .name("pad-mic".into())
+        .spawn(move || {
+            let Some(_claim) = Claim::wait(&stop) else { return };
+            if let Some(playback) = &playback {
+                wait_for(playback, &stop);
+            }
+            capture(&client, &stop, card, &node, pad, focused);
+        })
+        .ok()
 }
 
 /// Waits until `flag` is raised, `stop` is, or [`PLAYBACK_WAIT`] has passed.
 fn wait_for(flag: &AtomicBool, stop: &AtomicBool) {
-    let deadline = std::time::Instant::now() + PLAYBACK_WAIT;
-    while !flag.load(Ordering::Acquire) && !stop.load(Ordering::Relaxed) && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(10));
+    let deadline = Instant::now() + PLAYBACK_WAIT;
+    while !flag.load(Ordering::Acquire) && !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
-fn capture(client: &NativeClient, stop: &AtomicBool, card: u32, node: &str, pad: u8) {
+fn capture(client: &NativeClient, stop: &AtomicBool, card: u32, node: &str, pad: u8, focused: fn() -> bool) {
+    let Some(node) = Hidraw::open_wired(node, gamepad::DUALSENSE) else {
+        tracing::info!("pad {pad}: microphone off, the pad's mute state cannot be read");
+        return;
+    };
     let source = match PadSource::open(card) {
         Ok(source) => source,
         Err(e) => {
@@ -361,15 +385,10 @@ fn capture(client: &NativeClient, stop: &AtomicBool, card: u32, node: &str, pad:
         source.name,
         source.channels
     );
-    let mut mute = PadMute::open(node);
-    if mute.is_none() {
-        tracing::info!("pad {pad}: no hidraw node for the mic's mute state");
-    }
+    let mut mute = Mute::default();
+    let mut live = false;
     let mut buf = vec![0i16; FRAME_SAMPLES * source.channels];
     while !stop.load(Ordering::Relaxed) {
-        if let Some(muted) = mute.as_mut().and_then(PadMute::update) {
-            tracing::info!("pad {pad}: microphone {}", if muted { "muted" } else { "live" });
-        }
         let frames = match source.read(&mut buf) {
             Ok(frames) => frames,
             Err(e) => {
@@ -377,11 +396,18 @@ fn capture(client: &NativeClient, stop: &AtomicBool, card: u32, node: &str, pad:
                 break;
             }
         };
+        // After the read, which blocks: the frame goes by the newest state.
+        follow(&node, &mut mute);
+        let send = !mute.holds() && focused() && client.access_grants() & GRANT_MIC != 0;
+        if send != live {
+            live = send;
+            tracing::info!("pad {pad}: microphone {}", if live { "live" } else { "silent" });
+        }
         if frames == 0 {
             continue;
         }
         mic.push(to_mono(&buf[..frames * source.channels], source.channels));
-        mic.drain(mute.as_ref().is_some_and(PadMute::holds), |seq, pts, packet| {
+        mic.drain(!live, |seq, pts, packet| {
             let _ = client.send_mic(seq, pts, packet.to_vec());
         });
     }
@@ -390,7 +416,54 @@ fn capture(client: &NativeClient, stop: &AtomicBool, card: u32, node: &str, pad:
 
 #[cfg(test)]
 mod tests {
-    use super::{mute_report, mute_state, to_mono, MuteState, MIC_MUTED_AT, MUTE_BUTTON_AT};
+    use std::time::{Duration, Instant};
+
+    use super::{mute_report, mute_state, to_mono, Mute, MuteState, MIC_MUTED_AT, MUTE_BUTTON_AT, PRESS_SETTLE};
+
+    fn report(held: bool, muted: bool) -> MuteState {
+        MuteState { held, muted }
+    }
+
+    #[test]
+    fn nothing_goes_out_before_the_pad_says_its_mic_is_live() {
+        let now = Instant::now();
+        let mut mute = Mute::default();
+        assert!(mute.holds());
+        mute.observe(&report(false, true), now);
+        assert!(mute.holds());
+        mute.observe(&report(false, false), now);
+        assert!(!mute.holds());
+    }
+
+    #[test]
+    fn a_press_the_kernel_answers_is_not_toggled_back() {
+        let now = Instant::now();
+        let mut mute = Mute::default();
+        for (before, after) in [(false, true), (true, false)] {
+            mute.observe(&report(false, before), now);
+            mute.observe(&report(true, before), now);
+            assert!(mute.holds(), "silent from the press on, until the pad answers");
+            mute.observe(&report(true, after), now + Duration::from_millis(8));
+            mute.observe(&report(false, after), now + PRESS_SETTLE);
+            assert_eq!(mute.due(now + PRESS_SETTLE * 2), None);
+            assert_eq!(mute.holds(), after);
+        }
+    }
+
+    #[test]
+    fn a_press_nobody_answers_is_asked_for_once() {
+        let now = Instant::now();
+        let mut mute = Mute::default();
+        mute.observe(&report(false, false), now);
+        mute.observe(&report(true, false), now);
+        assert_eq!(mute.due(now), None, "the kernel answers first");
+        mute.observe(&report(false, false), now + PRESS_SETTLE);
+        assert_eq!(mute.due(now + PRESS_SETTLE), Some(true));
+        assert_eq!(mute.due(now + PRESS_SETTLE * 2), None);
+        assert!(mute.holds(), "asked for, not yet confirmed");
+        mute.observe(&report(true, false), now + PRESS_SETTLE * 3);
+        assert!(!mute.holds(), "a second press takes the first back");
+    }
 
     #[test]
     fn the_mute_button_and_mic_state_are_read_off_input_reports_only() {

@@ -129,6 +129,21 @@ impl Hidraw {
         rc >= 0 && info.bustype == BUS_USB && pad.is(info.vendor as u16, info.product as u16)
     }
 
+    /// Takes the next queued input report into `buf` and returns its length, or `None` once the
+    /// queue is empty. Every reader of a node gets every report, so this takes nothing from others.
+    pub fn read_report(&self, buf: &mut [u8]) -> std::io::Result<Option<usize>> {
+        // SAFETY: `buf` is a live slice; the fd is owned by `self` and open until `Drop`.
+        let n = unsafe { libc::read(self.fd, buf.as_mut_ptr().cast(), buf.len()) };
+        if let Ok(n) = usize::try_from(n) {
+            return Ok((n > 0).then_some(n));
+        }
+        let err = std::io::Error::last_os_error();
+        match err.kind() {
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted => Ok(None),
+            _ => Err(err),
+        }
+    }
+
     /// Writes one output report. `report[0]` is the report id.
     ///
     /// A short write is a failure, not a partial send: the pad reads a report whole, and half of

@@ -63,6 +63,9 @@ pub trait TvSettings {
     fn hdr_calibrated(&self) -> bool;
     /// Switch the TV to its game picture mode while streaming. On unless turned off.
     fn game_picture(&self) -> bool;
+    /// Send a wired `DualSense`'s microphone to the host. Off unless turned on: this key is the
+    /// TV's own, because the shared `mic_enabled` may hold a value saved while it did nothing here.
+    fn pad_mic(&self) -> bool;
     fn audio_route(&self) -> AudioRoutePref;
     fn set_audio_route(&mut self, route: AudioRoutePref);
     /// The panel volume to advertise — see [`HdrDisplay`].
@@ -124,6 +127,10 @@ impl TvSettings for Settings {
 
     fn game_picture(&self) -> bool {
         get(self, key!("game_picture")).unwrap_or(true)
+    }
+
+    fn pad_mic(&self) -> bool {
+        get(self, key!("pad_mic")).unwrap_or(false)
     }
 
     fn audio_route(&self) -> AudioRoutePref {
@@ -223,6 +230,10 @@ mod tests {
         assert!(s.game_picture());
         s.extra.insert("webos.game_picture".into(), false.into());
         assert!(!s.game_picture());
+        s.mic_enabled = true;
+        assert!(!s.pad_mic(), "the shared switch does not start the pad's mic");
+        s.extra.insert("webos.pad_mic".into(), true.into());
+        assert!(s.pad_mic());
         let json = serde_json::to_value(&s).unwrap();
         let back: Settings = serde_json::from_value(json).unwrap();
         assert_eq!(back.audio_route(), AudioRoutePref::NdlOpus);
