@@ -201,6 +201,7 @@ USB route in jail: **no `/dev/bus/usb`** (usbfs/libusb out), **`/dev/snd` rw** w
 - NDL's own log (`[dmplayer.cpp::Load] ...`) never reaches a file from the jail. To read it, define `_PmLogMsgKV` and `PmLogString_` in the binary and export them (`-Wl,--export-dynamic-symbol=`): NDL and the player bind to the executable's copies first.
 - No env vars in SAM launch; `params` in `applicationManager/launch` reach app as argv[1] JSON.
 - SDL/Wayland may report `refresh_rate=0`; clamp to default. (SDL3 reports it as a float plus an exact numerator/denominator pair, so 59.94 is no longer rounded to 60.)
+- **Picture mode is per dynamic range** (CX, webOS 5.6): `game` in SDR, `hdrGame` in HDR. `getSystemSettings` answers with the `dimension` on screen; send it back whole with `dynamicRange` changed to reach the other range (`dynamicRange` alone: "no result from DB"). A set for a range off screen needs `valueCheck: false`.
 
 ## ChaCha20 over AES-GCM
 
