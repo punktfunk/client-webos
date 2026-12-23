@@ -24,8 +24,8 @@ pub(super) use crate::console::ConsoleGl;
 /// otherwise spin this loop at whatever the GPU can manage.
 pub(super) const TICK_BUDGET: Duration = Duration::from_millis(16);
 
-/// Once the shell reports itself idle (no input it saw for a minute), it is being looked at, not
-/// used: one extra frame period between swaps. Android's console does the same, for the same
+/// Once the shell reports itself idle (no input it saw for ten seconds), it is being looked at,
+/// not used: one extra frame period between swaps. Android's console does the same, for the same
 /// reason — an idle carousel should not keep a TV's panel at full rate. Any input restores it on
 /// the next frame.
 const IDLE_FRAME_STEP: Duration = Duration::from_millis(16);
@@ -838,8 +838,13 @@ fn pad_test_state(r: PadReading) -> PadTestState {
         }
     }
     let axes = AXES.iter().zip(axes).map(|(n, v)| ((*n).to_string(), v)).collect();
-    // The pad read is the one the pads list shows, so it names no other kind.
-    PadTestState { held, axes, pref: None }
+    // Every menu pad is read, and the pads list shows them: it names no other kind, and no pad
+    // outside the test can leave it.
+    PadTestState {
+        held,
+        axes,
+        ..PadTestState::default()
+    }
 }
 
 /// One poll of the menu pads. While the input test is on (`test` is the pads' reading) they feed
