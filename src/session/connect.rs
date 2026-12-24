@@ -183,6 +183,8 @@ pub struct ConnectParams {
     pub audio_channels: u8,
     /// This client's TLS identity, `(cert_pem, key_pem)`.
     pub identity: (String, String),
+    /// What a host that does not know this TV lists it as. Pairing sends the same name.
+    pub device_name: String,
     /// Trusted host fingerprint from a prior pairing; `None` = trust-on-first-use.
     pub pin: Option<[u8; 32]>,
     /// The host's ML-DSA-87 pin its record holds.
@@ -329,6 +331,7 @@ fn dial(params: &ConnectParams, negotiated: &Negotiated, attempt: &ConnectAttemp
         launch: params.launch.clone(),
         pin: params.pin,
         identity: Some(params.identity.clone()),
+        name: Some(params.device_name.clone()),
         pq,
         profile: params.profile.clone(),
         screen_wish: params.screen_wish.clone(),

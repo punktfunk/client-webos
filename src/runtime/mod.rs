@@ -15,6 +15,9 @@ use crate::platform::webos::mouse;
 use crate::services::store;
 use crate::session;
 
+/// What a host lists this TV as, from a pairing and from a launch it does not know.
+const DEVICE_NAME: &str = "webOS TV";
+
 struct PendingConnect {
     handle: Option<std::thread::JoinHandle<Result<session::Connected>>>,
     attempt: std::sync::Arc<session::ConnectAttempt>,
@@ -169,6 +172,7 @@ fn spawn_connect(
                     ten_bit_sdr: settings.ten_bit_sdr,
                     audio_channels: settings.audio_channels,
                     identity,
+                    device_name: DEVICE_NAME.into(),
                     pin: Some(fp),
                     pq,
                     offer_pq: saved,

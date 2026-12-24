@@ -52,6 +52,7 @@ pub(super) fn run(
     let store = Arc::new(ConsoleStore::new(state, writer));
     let handles = ConsoleHandles::new();
     let client = Client {
+        device_name: super::DEVICE_NAME.into(),
         build: format!(
             "punktfunk-webos {} (webos {})",
             crate::core::VERSION,
@@ -71,7 +72,7 @@ pub(super) fn run(
     let opts = ConsoleOptions {
         device: Device {
             platform: Platform::WebOS,
-            name: "webOS TV".into(),
+            name: super::DEVICE_NAME.into(),
             code: pf_client_core::trust::device_code(identity),
             version: format!("{} \u{b7} core {}", crate::core::VERSION, env!("PF_CORE_VERSION")),
             system_keyboard: false,
