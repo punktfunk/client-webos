@@ -25,6 +25,11 @@ impl PendingConnect {
         self.handle.as_ref().is_none_or(std::thread::JoinHandle::is_finished)
     }
 
+    /// `true` once: the host's operator is deciding about this TV.
+    fn take_pending(&self) -> bool {
+        self.attempt.take_pending()
+    }
+
     /// The connect's result, and what its dial changed of the host's ML-DSA-87 pin, which is
     /// there whether the connect ended `Ok` or `Err`.
     fn join(
@@ -119,11 +124,12 @@ fn resolve_gamepad_type(mut settings: store::Settings, game_controller: &sdl3::G
 
 /// Start the connect on its own thread. The caller joins it once `PendingConnect::is_finished`
 /// says so (the console keeps its Connecting card up meanwhile; a reconnect polls it in
-/// `stream::wait_on`).
+/// `stream::wait_on`). `waits_for_approval` is [`session::ConnectParams::waits_for_approval`].
 fn spawn_connect(
     identity: (String, String),
     target: ConnectTarget,
     settings: store::Settings,
+    waits_for_approval: bool,
 ) -> Result<PendingConnect> {
     let (host, port, fp, pq, saved, launch, profile, overrides) = (
         target.host,
@@ -168,9 +174,9 @@ fn spawn_connect(
                     offer_pq: saved,
                     launch,
                     profile,
-                    // The Connecting card and the reconnect toast both cancel it. Waiting on an
-                    // operator is the pairing flow's job.
+                    // The Connecting card and the reconnect toast both cancel it.
                     timeout: crate::services::budget::CONNECT,
+                    waits_for_approval,
                     codec: settings.codec_pref(),
                     compositor: CompositorPref::from_name(&settings.compositor).unwrap_or(CompositorPref::Auto),
                     gamepad_type: settings.gamepad_type(),
