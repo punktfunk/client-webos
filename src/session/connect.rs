@@ -22,7 +22,7 @@ const CODEC_ASK_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 pub struct ConnectAttempt {
-    state: std::sync::Mutex<AttemptState>,
+    state: Arc<std::sync::Mutex<AttemptState>>,
     /// Ends the dial in core, which a wait for the host's operator needs.
     cancelled: Arc<AtomicBool>,
     /// The host said its operator is deciding, and nobody read it yet.
@@ -53,6 +53,12 @@ impl ConnectAttempt {
     /// What this attempt's dial changed of the host's ML-DSA-87 pin, once it has dialled.
     pub fn pq_pin(&self) -> Option<PqPin> {
         self.state.lock().expect("connect attempt poisoned").pq_pin
+    }
+
+    /// The hook that leaves a pin here when the dial that learned it failed.
+    fn keeps_pin(&self) -> punktfunk_core::client::PqKeep {
+        let state = self.state.clone();
+        Arc::new(move |pin| state.lock().expect("connect attempt poisoned").pq_pin = Some(pin))
     }
 
     fn enter_media(&self) -> Result<()> {
@@ -339,6 +345,7 @@ fn dial(params: &ConnectParams, negotiated: &Negotiated, attempt: &ConnectAttemp
         studio_range: true,
         studio_range_hdr: true,
         cancel: Some(attempt.cancelled.clone()),
+        on_pq_pin: Some(attempt.keeps_pin()),
         on_pending: params.waits_for_approval.then(|| {
             let pending = attempt.pending.clone();
             let hook: Arc<dyn Fn() + Send + Sync> = Arc::new(move || pending.store(true, Ordering::Relaxed));
@@ -438,6 +445,17 @@ pub fn connect(params: &ConnectParams, attempt: &ConnectAttempt) -> Result<Conne
 mod tests {
     use super::*;
     use crate::core::caps::VideoCaps;
+
+    /// A pin that a failed dial learned is on the attempt, where the menu and a reconnect save it
+    /// from.
+    #[test]
+    fn a_failed_dial_leaves_its_pin_on_the_attempt() {
+        let attempt = ConnectAttempt::default();
+        assert_eq!(attempt.pq_pin(), None);
+        let pin = PqPin::Confirmed([7; 32]);
+        attempt.keeps_pin()(pin);
+        assert_eq!(attempt.pq_pin(), Some(pin));
+    }
 
     #[test]
     fn av1_is_offered_only_beside_hevc() {
