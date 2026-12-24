@@ -47,7 +47,7 @@ struct DevInfo {
     product: i16,
 }
 
-/// An open `/dev/hidraw*` for a wired pad.
+/// An open `/dev/hidraw*`.
 pub struct Hidraw {
     fd: libc::c_int,
     /// Kept for the log line that says which node was claimed; nodes are not stable across replug.
@@ -82,6 +82,22 @@ impl Hidraw {
                 (node, uniq)
             })
             .collect()
+    }
+
+    /// The Bluetooth device at `address` (lowercase), opened for reading only.
+    pub fn bluetooth(address: &str) -> Option<Self> {
+        (0..MAX_NODES)
+            .filter_map(|n| Self::open(&format!("/dev/hidraw{n}"), libc::O_RDONLY))
+            .find(|node| node.uniq().as_deref() == Some(address))
+    }
+
+    /// This node as a `poll` entry that waits for the next report.
+    pub fn readable(&self) -> libc::pollfd {
+        libc::pollfd {
+            fd: self.fd,
+            events: libc::POLLIN,
+            revents: 0,
+        }
     }
 
     /// The device's `Uniq` (a `DualSense`'s MAC), lowercased.
@@ -127,6 +143,21 @@ impl Hidraw {
         // SAFETY: `info` is a live local of exactly the size the ioctl writes.
         let rc = unsafe { libc::ioctl(self.fd, HIDIOCGRAWINFO, &raw mut info) };
         rc >= 0 && info.bustype == BUS_USB && pad.is(info.vendor as u16, info.product as u16)
+    }
+
+    /// Takes the next queued input report into `buf` and returns its length, or `None` once the
+    /// queue is empty. Every reader of a node gets every report, so this takes nothing from others.
+    pub fn read_report(&self, buf: &mut [u8]) -> std::io::Result<Option<usize>> {
+        // SAFETY: `buf` is a live slice; the fd is owned by `self` and open until `Drop`.
+        let n = unsafe { libc::read(self.fd, buf.as_mut_ptr().cast(), buf.len()) };
+        if let Ok(n) = usize::try_from(n) {
+            return Ok((n > 0).then_some(n));
+        }
+        let err = std::io::Error::last_os_error();
+        match err.kind() {
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted => Ok(None),
+            _ => Err(err),
+        }
     }
 
     /// Writes one output report. `report[0]` is the report id.

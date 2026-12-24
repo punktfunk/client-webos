@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod ble_link;
 pub mod cursor;
 pub mod device;
 pub(crate) mod dl;
@@ -17,6 +18,7 @@ pub mod luna;
 pub mod mouse;
 pub mod ndl;
 pub mod pad_link;
+pub mod pad_mic;
 pub(crate) mod proc_input;
 pub mod sdl_webos;
 pub mod switch_pro;

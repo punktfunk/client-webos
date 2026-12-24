@@ -126,7 +126,9 @@ Host side: games emit triggers only for `DualSense`, so handshake pad kind decid
 
 Pad speaker/coils take Opus/s8-PCM over HID output (reports `0x32`/`0x36`/`0x39`). Sounded choppy until `device/internal/stopSniff` called: TV keeps link in sniff, output leaves in bursts, audio starves. `stopSniff`/`startSniff` in `public` group. Coil masked it.
 
-**Sniff batches input too.** Pad input reaches kernel in ~77.5ms bursts (G5: ~10/s), presses wait for burst, taps shorter than burst arrive together. `platform::webos::pad_link` holds Bluetooth joysticks out of sniff for stream, returns to TV policy at end.
+**Sniff batches input too.** Pad input reaches kernel in ~77.5ms bursts (G5: ~10/s), presses wait for burst, taps shorter than burst arrive together. `platform::webos::pad_link` holds Bluetooth gamepads out of sniff for stream, returns to TV policy at end.
+
+**CX (webOS 5.6) names pads differently.** Kernel has no joydev, so no `jsN` handler; a pad is known by its `BTN_SOUTH` key bit. Menus run on a fast link: DualSense reports 7.5ms apart. After a stream, `startSniff` with the slots below leaves them 60ms apart, still so 100s later; without the call they are 11.25ms apart. `pad_link` skips it on a kernel without joydev. `Uniq` is the address byte-reversed, `Phys` has it in order. `sendData` refuses the reversed one with `106`. To the right one it answers `returnValue:true`, but a DualSense shows nothing: trigger and lightbar `0x31` reports tried by hand over `sendData`, with a leading `0xA2`, and by writing `/dev/hidraw0`.
 
 **Different payloads:** `stopSniff` wants address; `startSniff` wants HCI parameters, refuses others with `errorCode 144` (schema error). Working shape:
 
@@ -137,6 +139,8 @@ Pad speaker/coils take Opus/s8-PCM over HID output (reports `0x32`/`0x36`/`0x39`
 Intervals are 0.625ms slots bounding transmit waits (~77ms anchor). Slower interval shows lag in UI. Report refusal from causing loop: replies async, process-wide, undispatched ones surface ~11ms into next session.
 
 Only sniff methods in `bluetooth2` API; no link-policy/QoS call (nothing persistent). One `stopSniff` doesn't hold; stack re-enters sniff within seconds. Keeper re-asserts every 250ms, immediately on >50ms gaps (motion ~2.5ms). Replies in 1-3ms. Measured: ~400 reports/s vs ~10 bursts.
+
+**Two BLE pads need their radio time reserved** (#357). BLE has no sniff mode; the TV runs each LE link at 11.25 ms, and with two pads the first connected loses about every other report (23 ms). HCI `LE Connection Update` to 7.5 ms fixes it only with a 3.75 ms event length, so there is room for two pads and no third. `adapter/internal/sendHciCommand` is open to the app, but answers `returnValue: true` for any handle, and no open call returns one. `platform::webos::ble_link` finds each handle by probing with the MR25GB remote's own parameters (20 ms, latency 2, 3 s) and watching which pad falls onto a 20 ms beat. **A change is slow to land:** 4.1–8.0 s from the TV's own parameters (11.25 ms, latency 59, 2 s), 0.42–0.47 s from the probe's. The probe is slower than what the TV sets (pads at 20–40 ms), so a pad may never be left on it. Values measured by the reporter on one G5 with two 8BitDo Ultimate 2.
 
 **Feed pad at its clock, never faster.** One report per 10.667ms, tick lands on next future interval, never fires twice at once. Measured 110 reports/s vs pad's 93.75 broke speech. Pre-fill uses 2 reports/tick; stop when ring depth=target (after pre-fill, depth is clock drift). Pre-fill hold ends at 10 reports or 40ms without a speaker frame (short sounds play what they have); ring is emptied when lane's 250ms hold expires. A skipped tick repays up to 2 reports, only from real audio in the ring (a stall must not drain the pad's FIFO for good). Silence frames go through the live encoder: the pad's Opus decoder predicts from the previous frame. USB lane: same start rule, 20ms/40ms.
 
