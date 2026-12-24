@@ -103,6 +103,46 @@ needs LG's current sandbox configuration, `jail_app.conf` and `jail_app.conf.sig
   Punktfunk again. The Developer Mode app then downloads both files. Turning it off removes
   every sideloaded app.
 
+### The picture falls behind the sound at 4K120
+
+Seen on an LG G6 (webOS 26) with HEVC HDR from an NVIDIA host: above roughly 115–150 Mbps the
+picture drifts seconds behind the sound. The TV's decoder shows only 111–114 of the 120 frames sent
+each second and the rest pile up. The network is not the cause.
+
+The host's default NVENC preset, P1, is the fastest one, but it makes the stream harder for the TV to
+decode. P3 and P4 are easier to decode, but one encoder has little or no time to spare for them at
+4K120, so the host has to split each frame between two (*split encoding*).
+
+1. Use a graphics card with two or more NVENC encoders.
+2. Add these lines to the host's `host.env` (Windows: `%ProgramData%\punktfunk\host.env`) and restart
+   the host:
+
+   ```
+   PUNKTFUNK_NVENC_PRESET=3
+   PUNKTFUNK_SPLIT_ENCODE=2
+   ```
+
+3. Stream from a TV this app asks for two slices on. For now that is only the LG G6. The host doesn't
+   split for a client that takes single-slice pictures, whatever `host.env` says.
+
+The host log then shows `split_mode=2 engines=2 slices=2 preset=P3`.
+
+| Encoders | GeForce cards ([NVIDIA's list](https://developer.nvidia.com/video-encode-decode-support-matrix)) |
+| --- | --- |
+| 3 | RTX 5090, 5090 Laptop |
+| 2 | RTX 4070 Ti, 4070 Ti Super, 4080, 4080 Super, 4090, 5070 Ti, 5080; 4080, 4090 and 5080 Laptop |
+| 1, can't split | RTX 4060, 4060 Ti, 4070, 4070 Super, 5050, 5060, 5060 Ti, 5070; the other RTX 40 and 50 Laptop cards; every RTX 20 and 30 |
+
+Only the RTX 4090 has been tried. On a card with one encoder, or with another brand, lower the bitrate
+or stream 1440p120.
+
+These host settings apply to every client. At 4K120 a client that takes single-slice pictures gets P3
+from one encoder, which may not reach 120 fps.
+
+**Trying another TV:** launch the app with `slices=2`, for example
+`ares-launch -p slices=2 io.unom.punktfunk.client-webos`. Please report the model, the webOS version
+and whether the picture stays clean and in step with the sound.
+
 ## Development
 
 Everything is a [go-task](https://taskfile.dev) target. Bare targets run natively and need a

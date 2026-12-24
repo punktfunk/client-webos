@@ -310,6 +310,24 @@ pub fn machine_name() -> Option<String> {
         .clone()
 }
 
+/// The board of the LG G6 (2026, webOS 26), the one TV two-slice pictures were tried on.
+const G6_BOARD: &str = "o26";
+
+/// Slices per picture to ask the host for. NVENC spreads a picture over several encoder engines
+/// only toward a client that takes one slice per engine. `None` keeps single-slice pictures.
+/// The `slices` launch param tries it on another TV.
+pub fn decoder_slices() -> Option<u8> {
+    static SLICES: OnceLock<Option<u8>> = OnceLock::new();
+    *SLICES.get_or_init(|| match crate::logger::launch_param("slices") {
+        Some(over) => {
+            let slices = over.parse().ok().filter(|n| (2..=4).contains(n));
+            tracing::info!("slices per picture overridden at launch: {over} -> {slices:?}");
+            slices
+        }
+        None => (machine_name().as_deref() == Some(G6_BOARD)).then_some(2),
+    })
+}
+
 /// Whether this machine's jailer config is known-broken for direct-media access: on `k5lp`/`k3lp`,
 /// a broken config leaves `/dev/rtkmem` unreadable and NDL v1 cannot reach the decoder.
 pub fn jail_config_broken() -> bool {

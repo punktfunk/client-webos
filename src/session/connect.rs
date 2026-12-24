@@ -228,6 +228,8 @@ struct Negotiated {
     audio_channels: u8,
     /// `quic::VIDEO_CAP_*` bitfield.
     video_caps: u8,
+    /// Slices per picture asked for, where the decoder takes more than one.
+    slices: Option<u8>,
     /// `quic::CODEC_*` bitfield: every codec this client can present.
     video_codecs: u8,
     /// The player's codec, or none for auto.
@@ -272,6 +274,7 @@ impl Negotiated {
         // Same codec rule as HDR. NDL decodes Main10 from the SPS, and HDR metadata keys on the
         // host's colour, not the depth, so an SDR Main10 stream never flips the panel.
         let ten_bit_sdr = params.ten_bit_sdr && caps.ten_bit && codec_pref.allows_ten_bit();
+        let slices = crate::platform::webos::device::decoder_slices();
         Self {
             audio_channels,
             video_caps: super::cipher::cipher_caps()
@@ -281,7 +284,13 @@ impl Negotiated {
                     quic::VIDEO_CAP_10BIT
                 } else {
                     0
+                }
+                | if slices.is_some() {
+                    quic::VIDEO_CAP_MULTI_SLICE
+                } else {
+                    0
                 },
+            slices,
             // Advertised decode set folded from the one codec list (`codec_prefs`) so the host's
             // precedence ladder can never auto-pick a path this client can't present.
             video_codecs: codecs
@@ -334,6 +343,7 @@ fn dial(params: &ConnectParams, negotiated: &Negotiated, attempt: &ConnectAttemp
         // NDL takes complete AUs, so `frame_parts` stays off.
         // The stream loop reloads NDL on a frame in a new format (`Connected::tend_media`).
         rebuilds_decoder: true,
+        slices: negotiated.slices.unwrap_or_default(),
         launch: params.launch.clone(),
         pin: params.pin,
         identity: Some(params.identity.clone()),

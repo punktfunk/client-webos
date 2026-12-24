@@ -364,7 +364,7 @@ Replaced mapping (fixed `base = player0 + (host_pts - host0)` + lead trim) gone.
 - **`min_slack` = complete-AU deadline margin** (`Pacing::note_submitted`, minimum not mean, one bad frame visible; taken/re-armed on print line — re-arm IS take, read elsewhere shortens window). Loop folds AU FIRST piece only (deliberate, tail arrival re-map), never sees slice-progressive COMPLETED. Negative `min_slack` while healthy `jitter` = large AU vs first-piece deadline. Slice-progressive >~25 Mb/s (core past FEC block ≈22KB), keyframes split, reachable ordinary. Read vs `parts=` video line: `parts=0` = inert. ⚠ Populated only while timed (`report_decode_latency || diagnostics`), diagnostic not steering — loop built on it silently open-loop.
 - ⚠ **Stamp ceiled to whole ms in BOTH intents.** Rounding used to live in Smoothness branch. NDL truncates, rounding down spends cushion; generalizing is sub-ms behavior change to Lowest latency via Smoothness fix.
 
-**Slice-progressive feed stays off** (`frame_parts` never requested, `partial_au` false). Core's `FramePart` contract is only for decoders with a `PARTIAL_FRAME` capability, and a broken AU must flush — NDL has neither: it takes raw Annex-B and finds boundaries by start code (no partial-frame flag, v1 can't even repeat a timestamp across pieces), and mid-stream flush kills the audio plane permanently. `VIDEO_CAP_MULTI_SLICE` is not advertised, so the host sends single-slice pictures. `session::stage::parts` still implements the contract for a future sink that can honour it; the `partial_au` cap is what gates it.
+**Slice-progressive feed stays off** (`frame_parts` never requested, `partial_au` false). Core's `FramePart` contract is only for decoders with a `PARTIAL_FRAME` capability, and a broken AU must flush — NDL has neither: it takes raw Annex-B and finds boundaries by start code (no partial-frame flag, v1 can't even repeat a timestamp across pieces), and mid-stream flush kills the audio plane permanently. `VIDEO_CAP_MULTI_SLICE` is advertised only where `device::decoder_slices` says so (LG G6), as whole AUs of two slices; elsewhere the host sends single-slice pictures. `session::stage::parts` still implements the contract for a future sink that can honour it; the `partial_au` cap is what gates it.
 
 ⚠ **Superseded: a plane lead never paced the picture** (CX, 2026-09-16). A 40ms `PLANE_LEAD_MS` on every `play_audio` stamp was the old fix for offload stutter; at lead 0 the plane sat at 0 to −4ms depth with pacing unchanged and A/V roughly aligned. Now 0. Its one real job is offload jitter slack: if offload audio drops out on a lossy link, raise it first. Observable via the `lead` overlay audio line and `plane_lead=` heartbeat.
 
@@ -401,6 +401,16 @@ NDL DirectMedia only backend. No decode context; calls through `NdlVideo::ffi` m
 AV1 is v2 type 4, as in moonlight-tv and aurora-tv. HEVC presents on arrival; AV1 waits for its PTS (`VideoSinkCaps::holds_pts`), so Lowest latency stamps "now" (`Pacing`'s arrival stamp); Smoothness keeps the mapped stamp, lining up the buffer, slot grid and the plane's extra audio lead. Unverified on glass. Fed 120 fps, AV1 is reported shown at 60 (aurora-tv on a C5, moonlight-tv #529 on a G4); unmeasured here. LG's browser has a Starfish-only 120 fps AV1 game mode (`enableGameLimitedAV1Fps120`, `externalVideoEncodingInfo`), so the limit looks like NDL's, not the decoder's. HDR/10-bit as HEVC; unverified on glass. Plain `strings` hides the impl's 3-letter `VP9`/`AV1`; use `strings -n 3`.
 
 Backpressure: pump samples `render_buffer_length` every 500ms for the heartbeat only. It used to freeze on two ≥8-frame samples; smooth and stuttery sessions both read 0-1, so nothing steers on it.
+
+**4K120 HEVC on the LG G6 (`o26`, webOS 26): the decoder is short on time, not on bits** (2026-12-24, RTX 4090 host, HDR10, wired).
+
+- Decode time followed the picture area that is *not* skip blocks: `t_ms = -0.45 + 1.179 × Mpx`, 22 clips, worst miss 0.05 ms. 120 fps needs roughly 10 % skipped. A correlation, not a look inside the chip. Several reference frames slow it separately.
+- Same footage, skipped share → fps shown: NVENC P1 at 152 Mbps 3 % → 111, at 88 7 % → 116, at 63 11 % → 120; P4 at 84 Mbps 63 % → 120; x265 at 150 Mbps 12 % → 120.
+- Made no difference for P1: slice count, split encode, declared DPB size, AQ. So two slices alone fix nothing; they let the host split, and the split makes P3/P4 fast enough. One 4090 engine at 4K HEVC: P1 256 fps, P3 123, P4 110. Two: P3 231, P4 208.
+- `render_buffer_length` stays 0-1 while seconds queue up. The backlog sits in this process, so resident memory is the only sign.
+- `vdisp monitor` lines in `/var/log/legacy-log` count shown (`f`) and dropped (`d`) pictures, readable without root.
+- 144 Hz input still showed 120 fps, AV1 60.
+- Offload audio here: 31-35 ms host to speaker, software 91 ms.
 
 SMP (Starfish Media Pipeline) for webOS 3.5-4.x built+removed (#164): never verified real hardware, C++ shim, ACB sink, Settings row for NDL v1. Those TVs get NDL v1 (H.264/SDR).
 
