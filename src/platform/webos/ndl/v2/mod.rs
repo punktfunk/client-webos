@@ -17,7 +17,7 @@ use crate::core::media::{AudioPlane, FeedFlags, MediaClock, VideoSink, VideoSink
 
 use super::{arm_load, ffi, lock_ffi, mark_frame_fed_logged, LOAD_COMPLETED};
 
-pub(crate) mod guard;
+pub(crate) mod backlog;
 mod load;
 mod plane;
 
@@ -128,8 +128,8 @@ pub struct NdlVideo {
     applied_hdr: Mutex<Option<ffi::HdrInfo>>,
     /// Loaded as `NDL_VIDEO_TYPE_AV1`, which holds each frame to its stamp (HEVC ignores it).
     av1: bool,
-    /// Skips ahead when the decoder falls behind; HEVC only.
-    guard: Mutex<Option<guard::BacklogGuard>>,
+    /// HEVC only: AV1 holds frames to their stamps.
+    backlog: Mutex<Option<backlog::BacklogWatch>>,
 }
 
 impl NdlVideo {
@@ -226,11 +226,8 @@ impl VideoSink for NdlSink {
     }
 
     fn feed(&self, au: &[u8], pts_ns: u64, _flags: FeedFlags) -> Result<()> {
-        if let Some(guard) = self.0.guard.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
-            let rss = || crate::platform::webos::device::process_cpu_mem().map(|(_, rss)| rss);
-            if !guard.admit(Instant::now(), au.len(), guard::hevc_keyframe(au), rss) {
-                return Ok(());
-            }
+        if let Some(watch) = self.0.backlog.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            watch.note_fed(Instant::now(), au.len(), crate::platform::webos::device::heap_in_use);
         }
         self.0.play(au, pts_ns)
     }

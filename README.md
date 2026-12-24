@@ -103,45 +103,54 @@ needs LG's current sandbox configuration, `jail_app.conf` and `jail_app.conf.sig
   Punktfunk again. The Developer Mode app then downloads both files. Turning it off removes
   every sideloaded app.
 
-### The picture falls behind the sound at 4K120
+### The picture lags at 4K120
 
-Seen on an LG G6 (webOS 26) with HEVC HDR from an NVIDIA host: above roughly 115–150 Mbps the
-picture drifts seconds behind the sound. The TV's decoder shows only 111–114 of the 120 frames sent
-each second and the rest pile up. The network is not the cause.
+If the picture runs further and further behind your input, up to several seconds, the TV's decoder
+can't keep up. The app shows a message when it notices. The simple fix is a lower bitrate.
 
-The host's default NVENC preset, P1, is the fastest one, but it makes the stream harder for the TV to
-decode. P3 and P4 are easier to decode, but one encoder has little or no time to spare for them at
-4K120, so the host has to split each frame between two (*split encoding*).
+With an NVIDIA host that has two or more video encoders, you can keep the bitrate instead:
 
-1. Use a graphics card with two or more NVENC encoders.
-2. Add these lines to the host's `host.env` (Windows: `%ProgramData%\punktfunk\host.env`) and restart
-   the host:
+1. On the host, add these lines to `host.env` (Windows: `%ProgramData%\punktfunk\host.env`) and
+   restart it. The default preset, P1, is the hardest for the TV to decode.
 
    ```
    PUNKTFUNK_NVENC_PRESET=3
    PUNKTFUNK_SPLIT_ENCODE=2
    ```
 
-3. Stream from a TV this app asks for two slices on. For now that is only the LG G6. The host doesn't
-   split for a client that takes single-slice pictures, whatever `host.env` says.
+2. On the TV, turn on **Settings → Split encoding** (an advanced setting). Preset 3 needs it: without
+   it, one RTX 4090 encoder managed only 108 fps.
 
-The host log then shows `split_mode=2 engines=2 slices=2 preset=P3`.
-
-| Encoders | GeForce cards ([NVIDIA's list](https://developer.nvidia.com/video-encode-decode-support-matrix)) |
+| Encoders | GeForce RTX desktop cards |
 | --- | --- |
-| 3 | RTX 5090, 5090 Laptop |
-| 2 | RTX 4070 Ti, 4070 Ti Super, 4080, 4080 Super, 4090, 5070 Ti, 5080; 4080, 4090 and 5080 Laptop |
-| 1, can't split | RTX 4060, 4060 Ti, 4070, 4070 Super, 5050, 5060, 5060 Ti, 5070; the other RTX 40 and 50 Laptop cards; every RTX 20 and 30 |
+| Two or more | 4070 Ti, 4070 Ti Super, 4080, 4080 Super, 4090, 5070 Ti, 5080, 5090 |
+| One: lower the bitrate | every other 40 and 50 card, all 20 and 30 cards |
 
-Only the RTX 4090 has been tried. On a card with one encoder, or with another brand, lower the bitrate
-or stream 1440p120.
+NVIDIA lists [laptop and other cards](https://developer.nvidia.com/video-encode-decode-support-matrix).
+Tested on an LG G6 with an RTX 4090. If the picture breaks up on another TV, turn the setting off and
+[tell us](https://github.com/punktfunk/client-webos/issues) the model.
 
-These host settings apply to every client. At 4K120 a client that takes single-slice pictures gets P3
-from one encoder, which may not reach 120 fps.
+### Less delay: cap the game's frame rate
 
-**Trying another TV:** launch the app with `slices=2`, for example
-`ares-launch -p slices=2 io.unom.punktfunk.client-webos`. Please report the model, the webOS version
-and whether the picture stays clean and in step with the sound.
+A game that runs faster than the stream makes each frame wait longer on the host. On Windows, the
+RTSS Frame Cap plugin caps the game while you stream and puts your own limit back afterwards:
+
+1. Install [RivaTuner Statistics Server](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/)
+   (RTSS) and turn on **Start with Windows** in it.
+2. In the host's console, install **RTSS Frame Cap** from **Plugins**.
+3. Let the plugin change RTSS's limit: run the one command in the
+   [plugin guide](https://docs.punktfunk.unom.io/docs/plugin-setup#rtss-frame-cap) as administrator.
+4. Start the stream, then the game.
+
+The cap matches the stream's frame rate. We tested just below it, at 119.88 fps, with this in
+`%ProgramData%\punktfunk\plugin-state\rtss\config.json`:
+
+```json
+{ "enabled": true, "offset": -0.12 }
+```
+
+At 4K120, frames then waited about 3.4 ms on the host instead of 5 to 7 ms, and the TV skipped about
+half as many. This won't fix a lag of seconds; for that, see the section above.
 
 ## Development
 

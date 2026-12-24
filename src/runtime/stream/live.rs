@@ -335,9 +335,6 @@ impl Stream {
         self.tick_dialog_shortcuts(cx);
         self.tick_remote_actions(cx, osk);
         self.sync_capture(cx, events);
-        if crate::platform::webos::ndl::take_keyframe_request() {
-            let _ = cx.connected.client.request_keyframe();
-        }
         let dialog_shown = self.tick_dialog(cx)?;
         // Audio drains on its own threads either way now — the software path on
         // `session::pump`'s feed thread into SDL's audio callback, the offloaded path on
@@ -637,6 +634,9 @@ impl Stream {
         }
         self.hud.note_hold(cx.connected.stats().holding.load(Ordering::Relaxed));
         self.hud.note_launch(cx.connected.client.launch_outcome());
+        if crate::platform::webos::ndl::decoder_behind() {
+            self.hud.note_behind(&cx.connected.client);
+        }
     }
 
     /// Pointer capture and the HID grab follow the dialog, the dial and focus. Who draws the

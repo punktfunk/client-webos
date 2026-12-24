@@ -43,6 +43,9 @@ pub trait TvSettings {
     /// Send a wired `DualSense`'s microphone to the host. Off unless turned on: this key is the
     /// TV's own, because the shared `mic_enabled` may hold a value saved while it did nothing here.
     fn pad_mic(&self) -> bool;
+    /// Take pictures in two slices, which lets a host split each one over two encoder engines.
+    /// Off unless turned on: some TVs may not decode it cleanly.
+    fn split_encode(&self) -> bool;
     fn audio_route(&self) -> AudioRoutePref;
     fn set_audio_route(&mut self, route: AudioRoutePref);
     /// The panel volume to advertise — see [`HdrDisplay`].
@@ -88,6 +91,10 @@ impl TvSettings for Settings {
 
     fn pad_mic(&self) -> bool {
         get(self, key!("pad_mic")).unwrap_or(false)
+    }
+
+    fn split_encode(&self) -> bool {
+        get(self, key!("split_encode")).unwrap_or(false)
     }
 
     fn audio_route(&self) -> AudioRoutePref {
@@ -174,6 +181,9 @@ mod tests {
         assert!(!s.pad_mic(), "the shared switch does not start the pad's mic");
         s.extra.insert("webos.pad_mic".into(), true.into());
         assert!(s.pad_mic());
+        assert!(!s.split_encode());
+        s.extra.insert("webos.split_encode".into(), true.into());
+        assert!(s.split_encode());
         let json = serde_json::to_value(&s).unwrap();
         let back: Settings = serde_json::from_value(json).unwrap();
         assert_eq!(back.audio_route(), AudioRoutePref::NdlOpus);

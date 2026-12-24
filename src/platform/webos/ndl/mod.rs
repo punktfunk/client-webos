@@ -28,7 +28,7 @@
 mod ffi;
 pub mod v1;
 mod v2;
-pub(crate) use v2::guard::take_keyframe_request;
+pub(crate) use v2::backlog::decoder_behind;
 
 use std::ffi::{c_char, c_int, c_longlong, CStr, CString};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};

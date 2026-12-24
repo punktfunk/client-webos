@@ -310,34 +310,6 @@ pub fn machine_name() -> Option<String> {
         .clone()
 }
 
-/// The board of the LG G6 (2026, webOS 26), the one TV the two 4K120 measures below were tried on.
-const G6_BOARD: &str = "o26";
-
-/// Slices per picture to ask the host for. NVENC spreads a picture over several encoder engines
-/// only toward a client that takes one slice per engine. `None` keeps single-slice pictures.
-/// The `slices` launch param tries it on another TV.
-pub fn decoder_slices() -> Option<u8> {
-    static SLICES: OnceLock<Option<u8>> = OnceLock::new();
-    *SLICES.get_or_init(|| match crate::logger::launch_param("slices") {
-        Some(over) => {
-            let slices = over.parse().ok().filter(|n| (2..=4).contains(n));
-            tracing::info!("slices per picture overridden at launch: {over} -> {slices:?}");
-            slices
-        }
-        None => (machine_name().as_deref() == Some(G6_BOARD)).then_some(2),
-    })
-}
-
-/// Whether a decoder that falls behind is skipped ahead (`ndl::v2::guard`). Its limits come from
-/// one TV's memory use, so other TVs need the `backlog_guard=1` launch param; `0` turns it off.
-pub fn backlog_guard() -> bool {
-    static GUARD: OnceLock<bool> = OnceLock::new();
-    *GUARD.get_or_init(|| match crate::logger::launch_param("backlog_guard") {
-        Some(over) => over == "1",
-        None => machine_name().as_deref() == Some(G6_BOARD),
-    })
-}
-
 /// Whether this machine's jailer config is known-broken for direct-media access: on `k5lp`/`k3lp`,
 /// a broken config leaves `/dev/rtkmem` unreadable and NDL v1 cannot reach the decoder.
 pub fn jail_config_broken() -> bool {
@@ -453,6 +425,14 @@ pub fn process_cpu_mem() -> Option<(u64, u64)> {
     let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64; // SAFETY: no pointers
 
     Some((utime + stime, rss_pages * page_size))
+}
+
+/// Heap bytes this process has allocated and not freed. `mallinfo` counts in 32 bits, which the
+/// whole address space fits on this 32-bit build.
+pub fn heap_in_use() -> u64 {
+    // SAFETY: takes no arguments and returns its counts by value.
+    let info = unsafe { libc::mallinfo() };
+    u64::from(info.uordblks as u32) + u64::from(info.hblkhd as u32)
 }
 
 /// Clock ticks per second, for converting [`process_cpu_mem`]'s ticks to seconds.

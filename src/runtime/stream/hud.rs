@@ -16,6 +16,9 @@ const RING_FRAME: Duration = Duration::from_millis(16);
 /// lifts a hold within a round trip and the startup capacity probe's own loss clears at the
 /// burst's end; a toast for those flashed on every blip and said nothing the picture did not.
 const HOLD_TOAST_AFTER: Duration = Duration::from_millis(300);
+/// How long the "can't keep up" line stays up, and how soon it returns while that is still so.
+const BEHIND_HOLD: Duration = Duration::from_secs(12);
+const BEHIND_REPEAT: Duration = Duration::from_secs(30);
 /// The exit hint's time on screen before it fades, and the fade: six seconds in all.
 const EXIT_HINT_HOLD: Duration = Duration::from_millis(5_400);
 const EXIT_HINT_FADE: Duration = Duration::from_millis(600);
@@ -50,6 +53,10 @@ pub(super) struct Hud {
     /// and whether it has been announced — see [`HOLD_TOAST_AFTER`].
     hold_since: Option<Instant>,
     hold_toasted: bool,
+    /// The bitrate the player fixed; 0 is Automatic.
+    pinned_kbps: u32,
+    /// When [`Hud::note_behind`] last spoke.
+    behind_told: Option<Instant>,
     /// The host's last launch verdict the toast read ([`launch_line`]).
     launch_told: Option<LaunchOutcome>,
     /// Catches the last overlay's fade-out edge so the canvas gets wiped once; the stats and
@@ -101,6 +108,8 @@ impl Hud {
             exit_hint_at: settings.exit_hint.then(Instant::now),
             hold_since: None,
             hold_toasted: false,
+            pinned_kbps: settings.bitrate_kbps,
+            behind_told: None,
             launch_told: None,
             was_active,
             last: None,
@@ -153,6 +162,22 @@ impl Hud {
             self.hold_since = None;
             self.hold_toasted = false;
         }
+    }
+
+    /// The decoder is behind the stream (`ndl::v2::backlog`): names what to lower, again every
+    /// [`BEHIND_REPEAT`] while it lasts.
+    pub(super) fn note_behind(&mut self, client: &punktfunk_core::client::NativeClient) {
+        if self.behind_told.is_some_and(|at| at.elapsed() < BEHIND_REPEAT) {
+            return;
+        }
+        self.behind_told = Some(Instant::now());
+        let mode = client.mode();
+        let line = match self.pinned_kbps {
+            0 => pf_l10n::client::notice_falling_behind(mode.width, mode.height),
+            kbps => pf_l10n::client::notice_pin_unsustainable(kbps / 1000),
+        };
+        self.notif.show_for(line, BEHIND_HOLD);
+        self.redraw_now();
     }
 
     /// The host's line for a launch it refused or could not start, once per verdict. A game the

@@ -571,6 +571,7 @@ impl ConfirmDialog {
 pub(super) struct Notification {
     text: String,
     shown_at: Option<Instant>,
+    hold: Duration,
 }
 
 impl Notification {
@@ -578,18 +579,25 @@ impl Notification {
         Self {
             text: String::new(),
             shown_at: None,
+            hold: NOTIFICATION_HOLD,
         }
     }
 
     pub(super) fn show(&mut self, text: impl Into<String>) {
+        self.show_for(text, NOTIFICATION_HOLD);
+    }
+
+    /// [`Self::show`] for a line that asks the player to do something.
+    pub(super) fn show_for(&mut self, text: impl Into<String>, hold: Duration) {
         self.text = text.into();
         self.shown_at = Some(Instant::now());
+        self.hold = hold;
     }
 
     /// The text and its alpha while visible; clears itself once faded.
     pub(super) fn frame(&mut self) -> Option<(&str, f32)> {
         let at = self.shown_at?;
-        match fade::hold_alpha(at, NOTIFICATION_HOLD, fade::OVERLAY_FADE) {
+        match fade::hold_alpha(at, self.hold, fade::OVERLAY_FADE) {
             Some(alpha) => Some((&self.text, alpha)),
             None => {
                 self.shown_at = None;

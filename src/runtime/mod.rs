@@ -170,6 +170,7 @@ fn spawn_connect(
                     bitrate_kbps: settings.bitrate_kbps,
                     hdr_enabled: settings.hdr_enabled,
                     ten_bit_sdr: settings.ten_bit_sdr,
+                    split_encode: settings.split_encode(),
                     audio_channels: settings.audio_channels,
                     identity,
                     device_name: DEVICE_NAME.into(),

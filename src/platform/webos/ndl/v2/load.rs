@@ -140,9 +140,8 @@ impl NdlVideo {
             pending_hdr: Mutex::new(None),
             applied_hdr: Mutex::new(None),
             av1: video.kind == NdlCodec::Av1.ndl_type(),
-            guard: Mutex::new(
-                (video.kind == NdlCodec::H265.ndl_type() && crate::platform::webos::device::backlog_guard())
-                    .then(|| super::guard::BacklogGuard::new(Instant::now())),
+            backlog: Mutex::new(
+                (video.kind == NdlCodec::H265.ndl_type()).then(|| super::backlog::BacklogWatch::new(Instant::now())),
             ),
         })
     }
