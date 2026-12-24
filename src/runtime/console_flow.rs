@@ -59,8 +59,8 @@ pub(super) fn run(
         ),
         // The notices `build.rs` writes beside the crate, compiled in deflated: the ipk ships no copy.
         notices: include_bytes!(concat!(env!("OUT_DIR"), "/notices.deflate")),
-        // A stream from this TV decrypts ChaCha20, so the speed test measures that cipher.
-        video_caps: punktfunk_core::quic::VIDEO_CAP_CHACHA20,
+        // The speed test measures the cipher a stream to this TV uses.
+        video_caps: crate::session::cipher::cipher_caps(),
         browse: Some(Box::new(crate::services::discovery::MdnsBrowse::start())),
     };
     let mut service = Service::new(handles.clone(), store.clone(), identity.clone(), client);

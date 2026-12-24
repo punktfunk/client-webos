@@ -1,4 +1,4 @@
-//! Headless burst probe, run on the TV over SSH. One `ChaCha20` session asks the host for one
+//! Headless burst probe, run on the TV over SSH. One session asks the host for one
 //! burst and prints the warm-up, each poll and the result. The app's speed test is core's ramp
 //! (`pf_console_app::session::probe`); this sends the one rate and length it is given.
 //! Usage: pfprobe <host> <port> <cert.pem> <key.pem> <pin-hex-64> [`target_kbps`] [`duration_ms`]
@@ -12,6 +12,11 @@ fn main() -> anyhow::Result<()> {
 fn main() -> anyhow::Result<()> {
     anyhow::bail!("pfprobe targets webOS (armv7 linux) — build with the cross toolchain");
 }
+
+/// The session's own cipher pick, so the probe measures the cipher a stream uses.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "../session/cipher.rs"]
+mod cipher;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod real {
@@ -66,7 +71,7 @@ mod real {
         };
         let client = NativeClient::connect(punktfunk_core::client::ConnectParams {
             bitrate_kbps: PROBE_SESSION_BITRATE_KBPS,
-            video_caps: quic::VIDEO_CAP_CHACHA20,
+            video_caps: crate::cipher::cipher_caps(),
             video_codecs: quic::CODEC_HEVC | quic::CODEC_H264,
             pin: Some(pin),
             identity: Some((cert, key)),
