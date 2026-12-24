@@ -289,7 +289,7 @@ fn spawn_video_thread(
     // Said for each load: on `false` the host answers a loss it cannot anchor with a keyframe.
     client.set_wave_heals(player.caps().wave_heals);
     let cfg = SinkConfig {
-        stream_hz: client.mode().refresh_hz,
+        mode: client.mode(),
         report_decode_latency: client.wants_decode_latency(),
         present_priority,
     };
