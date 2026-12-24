@@ -1,8 +1,9 @@
-//! Switches the TV's picture mode to "game" for the length of a stream and puts the user's mode
-//! back afterwards. The TV keeps one mode per dynamic range and names the HDR one differently, and
-//! a stream can change range under way: both are set at the start. The previous modes are parked in
-//! `picture-mode.prev` in the app dir while game mode is on, so a crash or kill is repaired by
-//! [`recover`] on the next launch. The `webos.game_picture` setting turns the whole thing off.
+//! Switches the TV's picture mode to "game" for the length of a stream or an HDR calibration and
+//! puts the user's mode back afterwards. The TV keeps one mode per dynamic range and names the HDR
+//! one differently, and a stream can change range under way: both are set at the start. The previous
+//! modes are parked in `picture-mode.prev` in the app dir while game mode is on, so a crash or kill
+//! is repaired by [`recover`] on the next launch. The `webos.game_picture` setting turns the whole
+//! thing off.
 use std::ffi::CString;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -102,30 +103,37 @@ fn set(bus: &Bus, dimension: &Value, mode: &str) -> bool {
     ok
 }
 
-/// Puts back each parked mode, unless the user already moved it off "game" themselves. The file
-/// goes only once the TV has answered for every one, so a failure is tried again.
+/// Writes `picture-mode.prev` whole, or removes it when nothing is parked.
+fn park(parked: &[&Parked]) -> Option<()> {
+    if parked.is_empty() {
+        return std::fs::remove_file(saved()).ok();
+    }
+    let new = saved().with_extension("new");
+    std::fs::write(&new, serde_json::to_string(parked).ok()?).ok()?;
+    std::fs::rename(new, saved()).ok()
+}
+
+/// Puts back each parked mode, unless the user already moved it off "game" themselves. Only a mode
+/// that could not be read or put back stays parked: a later "game" in one already put back is the
+/// user's own.
 fn restore(bus: &Bus) {
     let Ok(file) = std::fs::read_to_string(saved()) else {
         return;
     };
     let Some(on_screen) = on_screen(bus) else { return };
-    let mut done = true;
-    for Parked { dimension, game, prev } in parse(&file, &on_screen) {
-        match current(bus, &dimension) {
-            Some(now) if now == game => {
-                if set(bus, &dimension, &prev) {
-                    tracing::info!("game picture: restored {prev}");
-                } else {
-                    done = false;
-                }
+    let mut left = parse(&file, &on_screen);
+    left.retain(|Parked { dimension, game, prev }| match current(bus, dimension) {
+        Some(now) if now == *game => {
+            let restored = set(bus, dimension, prev);
+            if restored {
+                tracing::info!("game picture: restored {prev}");
             }
-            Some(_) => {}
-            None => done = false,
+            !restored
         }
-    }
-    if done {
-        let _ = std::fs::remove_file(saved());
-    }
+        Some(_) => false,
+        None => true,
+    });
+    let _ = park(&left.iter().collect::<Vec<_>>());
 }
 
 /// App start: repairs a previous run that died in game mode.
@@ -137,7 +145,7 @@ pub fn recover() {
     }
 }
 
-/// Held for one stream; dropping it restores the picture mode.
+/// Held for one stream or HDR calibration; dropping it restores the picture mode.
 pub struct Guard;
 
 pub fn enter(enabled: bool) -> Option<Guard> {
@@ -163,10 +171,8 @@ pub fn enter(enabled: bool) -> Option<Guard> {
     if parked.is_empty() {
         return None;
     }
-    // Every mode is parked, whole, before any changes: a kill at any point costs none of them.
-    let new = saved().with_extension("new");
-    std::fs::write(&new, serde_json::to_string(&parked).ok()?).ok()?;
-    std::fs::rename(new, saved()).ok()?;
+    // Every mode is parked before any changes: a kill at any point costs none of them.
+    park(&parked)?;
     for Parked { dimension, game, prev } in &switched {
         if set(&bus, dimension, game) {
             tracing::info!("game picture: {prev} -> {game}");
