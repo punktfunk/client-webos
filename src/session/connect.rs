@@ -21,11 +21,16 @@ use crate::session::StreamStats;
 const CODEC_ASK_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
-pub struct ConnectAttempt(std::sync::Mutex<AttemptState>);
+pub struct ConnectAttempt {
+    state: std::sync::Mutex<AttemptState>,
+    /// Ends the dial in core, which a wait for the host's operator needs.
+    cancelled: Arc<AtomicBool>,
+    /// The host said its operator is deciding, and nobody read it yet.
+    pending: Arc<AtomicBool>,
+}
 
 #[derive(Default)]
 struct AttemptState {
-    cancelled: bool,
     media_started: bool,
     /// What the dial changed of the host's ML-DSA-87 pin, kept whether or not media came up.
     pq_pin: Option<PqPin>,
@@ -33,21 +38,26 @@ struct AttemptState {
 
 impl ConnectAttempt {
     pub fn cancel(&self) -> Option<crate::platform::webos::ndl::LoadGuard> {
-        let mut state = self.0.lock().expect("connect attempt poisoned");
-        state.cancelled = true;
+        let state = self.state.lock().expect("connect attempt poisoned");
+        self.cancelled.store(true, Ordering::SeqCst);
         // Network-only attempts cannot enter media after cancellation. Once media starts,
         // retain exclusion until cleanup; a timer cannot safely revoke NDL ownership.
         state.media_started.then(crate::platform::webos::ndl::suspend_loads)
     }
 
+    /// `true` once: the host's operator is deciding about this TV.
+    pub fn take_pending(&self) -> bool {
+        self.pending.swap(false, Ordering::Relaxed)
+    }
+
     /// What this attempt's dial changed of the host's ML-DSA-87 pin, once it has dialled.
     pub fn pq_pin(&self) -> Option<PqPin> {
-        self.0.lock().expect("connect attempt poisoned").pq_pin
+        self.state.lock().expect("connect attempt poisoned").pq_pin
     }
 
     fn enter_media(&self) -> Result<()> {
-        let mut state = self.0.lock().expect("connect attempt poisoned");
-        anyhow::ensure!(!state.cancelled, "connection cancelled");
+        let mut state = self.state.lock().expect("connect attempt poisoned");
+        anyhow::ensure!(!self.cancelled.load(Ordering::SeqCst), "connection cancelled");
         state.media_started = true;
         Ok(())
     }
@@ -173,6 +183,8 @@ pub struct ConnectParams {
     pub audio_channels: u8,
     /// This client's TLS identity, `(cert_pem, key_pem)`.
     pub identity: (String, String),
+    /// What a host that does not know this TV lists it as. Pairing sends the same name.
+    pub device_name: String,
     /// Trusted host fingerprint from a prior pairing; `None` = trust-on-first-use.
     pub pin: Option<[u8; 32]>,
     /// The host's ML-DSA-87 pin its record holds.
@@ -184,6 +196,9 @@ pub struct ConnectParams {
     pub launch: Option<String>,
     /// Handshake budget.
     pub timeout: Duration,
+    /// Wait past `timeout` for a host whose operator is deciding about this TV. Only a launch
+    /// waits: its card says so.
+    pub waits_for_approval: bool,
     pub codec: CodecPref,
     /// Advisory: the host falls back to its own default when this one is unavailable.
     pub compositor: CompositorPref,
@@ -279,7 +294,7 @@ impl Negotiated {
 
 /// Runs the handshake. Everything wire-facing has already been clamped by [`Negotiated::clamp`].
 /// A confirmed ML-DSA-87 pin with no identity to dial it on fails as `PairAgain`.
-fn dial(params: &ConnectParams, negotiated: &Negotiated) -> Result<NativeClient> {
+fn dial(params: &ConnectParams, negotiated: &Negotiated, attempt: &ConnectAttempt) -> Result<NativeClient> {
     let identity = params
         .offer_pq
         .then(crate::services::store::pq_identity_or_log)
@@ -316,13 +331,19 @@ fn dial(params: &ConnectParams, negotiated: &Negotiated) -> Result<NativeClient>
         launch: params.launch.clone(),
         pin: params.pin,
         identity: Some(params.identity.clone()),
+        name: Some(params.device_name.clone()),
         pq,
         profile: params.profile.clone(),
         screen_wish: params.screen_wish.clone(),
         // LG's video path reads every stream as studio range, and NDL has no range to set.
         studio_range: true,
         studio_range_hdr: true,
-        // Uncancelable: the connect has its own thread and the caller joins it.
+        cancel: Some(attempt.cancelled.clone()),
+        on_pending: params.waits_for_approval.then(|| {
+            let pending = attempt.pending.clone();
+            let hook: Arc<dyn Fn() + Send + Sync> = Arc::new(move || pending.store(true, Ordering::Relaxed));
+            hook
+        }),
         ..punktfunk_core::client::ConnectParams::new(&params.host, params.port, params.mode, params.timeout)
     })
     .context("connect")
@@ -353,7 +374,7 @@ fn log_handshake(client: &NativeClient, negotiated: &Negotiated) {
 
 /// Connects to a punktfunk host and starts the video pump thread.
 ///
-/// Blocks until the handshake completes or `params.timeout` elapses. What the dial changed of the
+/// Blocks until the handshake completes, `params.timeout` elapses or `attempt` is cancelled. What the dial changed of the
 /// host's ML-DSA-87 pin lands on `attempt` before media comes up ([`ConnectAttempt::pq_pin`]).
 /// NDL manages its own punch-through area natively (see [`crate::platform::webos::ndl`]'s module
 /// docs), so no display geometry is needed here.
@@ -364,9 +385,9 @@ pub fn connect(params: &ConnectParams, attempt: &ConnectAttempt) -> Result<Conne
     crate::platform::webos::ndl::ensure_media_role()?;
     crate::platform::webos::ndl::ensure_not_poisoned()?;
     let negotiated = Negotiated::clamp(params);
-    let client = Arc::new(dial(params, &negotiated)?);
+    let client = Arc::new(dial(params, &negotiated, attempt)?);
     if let Some(pin) = client.pq_pin {
-        attempt.0.lock().expect("connect attempt poisoned").pq_pin = Some(pin);
+        attempt.state.lock().expect("connect attempt poisoned").pq_pin = Some(pin);
     }
     log_handshake(&client, &negotiated);
 

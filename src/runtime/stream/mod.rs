@@ -273,7 +273,12 @@ impl App {
         overlay::drawn(frame, &mut false);
         let since = Instant::now();
         Ok(match wait_on(|| since.elapsed() >= wait, &mut self.events) {
-            DialWait::Done => Ok(spawn_connect(self.identity.clone(), target.clone(), settings.clone())?),
+            DialWait::Done => Ok(spawn_connect(
+                self.identity.clone(),
+                target.clone(),
+                settings.clone(),
+                false,
+            )?),
             gave_up => Err(gave_up),
         })
     }
