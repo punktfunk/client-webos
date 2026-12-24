@@ -45,6 +45,7 @@ impl PadLink {
     pub fn start() -> Option<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
+        super::ble_link::spawn(stop.clone());
         match std::thread::Builder::new()
             .name("pf-pad-link".into())
             .spawn(move || run(&flag))

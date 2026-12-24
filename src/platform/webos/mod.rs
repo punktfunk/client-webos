@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod ble_link;
 pub mod cursor;
 pub mod device;
 pub(crate) mod dl;
