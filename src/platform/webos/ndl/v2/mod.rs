@@ -6,7 +6,7 @@
 //! [`plane`] holds the audio pace reference.
 
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -17,6 +17,7 @@ use crate::core::media::{AudioPlane, FeedFlags, MediaClock, VideoSink, VideoSink
 
 use super::{arm_load, ffi, lock_ffi, mark_frame_fed_logged, LOAD_COMPLETED};
 
+pub(crate) mod guard;
 mod load;
 mod plane;
 
@@ -127,6 +128,8 @@ pub struct NdlVideo {
     applied_hdr: Mutex<Option<ffi::HdrInfo>>,
     /// Loaded as `NDL_VIDEO_TYPE_AV1`, which holds each frame to its stamp (HEVC ignores it).
     av1: bool,
+    /// Skips ahead when the decoder falls behind; HEVC only.
+    guard: Mutex<Option<guard::BacklogGuard>>,
 }
 
 impl NdlVideo {
@@ -223,6 +226,12 @@ impl VideoSink for NdlSink {
     }
 
     fn feed(&self, au: &[u8], pts_ns: u64, _flags: FeedFlags) -> Result<()> {
+        if let Some(guard) = self.0.guard.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            let rss = || crate::platform::webos::device::process_cpu_mem().map(|(_, rss)| rss);
+            if !guard.admit(Instant::now(), au.len(), guard::hevc_keyframe(au), rss) {
+                return Ok(());
+            }
+        }
         self.0.play(au, pts_ns)
     }
 

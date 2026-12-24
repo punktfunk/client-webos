@@ -310,7 +310,7 @@ pub fn machine_name() -> Option<String> {
         .clone()
 }
 
-/// The board of the LG G6 (2026, webOS 26), the one TV two-slice pictures were tried on.
+/// The board of the LG G6 (2026, webOS 26), the one TV the two 4K120 measures below were tried on.
 const G6_BOARD: &str = "o26";
 
 /// Slices per picture to ask the host for. NVENC spreads a picture over several encoder engines
@@ -325,6 +325,16 @@ pub fn decoder_slices() -> Option<u8> {
             slices
         }
         None => (machine_name().as_deref() == Some(G6_BOARD)).then_some(2),
+    })
+}
+
+/// Whether a decoder that falls behind is skipped ahead (`ndl::v2::guard`). Its limits come from
+/// one TV's memory use, so other TVs need the `backlog_guard=1` launch param; `0` turns it off.
+pub fn backlog_guard() -> bool {
+    static GUARD: OnceLock<bool> = OnceLock::new();
+    *GUARD.get_or_init(|| match crate::logger::launch_param("backlog_guard") {
+        Some(over) => over == "1",
+        None => machine_name().as_deref() == Some(G6_BOARD),
     })
 }
 

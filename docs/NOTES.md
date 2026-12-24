@@ -407,7 +407,7 @@ Backpressure: pump samples `render_buffer_length` every 500ms for the heartbeat 
 - Decode time followed the picture area that is *not* skip blocks: `t_ms = -0.45 + 1.179 × Mpx`, 22 clips, worst miss 0.05 ms. 120 fps needs roughly 10 % skipped. A correlation, not a look inside the chip. Several reference frames slow it separately.
 - Same footage, skipped share → fps shown: NVENC P1 at 152 Mbps 3 % → 111, at 88 7 % → 116, at 63 11 % → 120; P4 at 84 Mbps 63 % → 120; x265 at 150 Mbps 12 % → 120.
 - Made no difference for P1: slice count, split encode, declared DPB size, AQ. So two slices alone fix nothing; they let the host split, and the split makes P3/P4 fast enough. One 4090 engine at 4K HEVC: P1 256 fps, P3 123, P4 110. Two: P3 231, P4 208.
-- `render_buffer_length` stays 0-1 while seconds queue up. The backlog sits in this process, so resident memory is the only sign.
+- `render_buffer_length` stays 0-1 while seconds queue up. The backlog sits in this process, so resident memory is the only sign. `ndl::v2::guard` reads it, stops the feed until the decoder has caught up and resumes on a keyframe. Its limits were set on this one TV.
 - `vdisp monitor` lines in `/var/log/legacy-log` count shown (`f`) and dropped (`d`) pictures, readable without root.
 - 144 Hz input still showed 120 fps, AV1 60.
 - Offload audio here: 31-35 ms host to speaker, software 91 ms.
