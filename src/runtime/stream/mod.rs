@@ -3,12 +3,14 @@
 //! ([`App::launch`]).
 //!
 //! One stream is split by concern: [`live`] brings it up, runs its tick ([`Stream`]) and tears it
-//! down; [`events`] routes SDL's events within a tick; [`hud`] draws the overlays over the video.
+//! down; [`events`] routes SDL's events within a tick; [`hud`] says what is over the video.
 
 use super::overlay::{self, ConfirmDialog};
 use super::*;
 use crate::platform::webos::input::{webos_scancode_down as key_down, RemoteKey, RemoteKeys, WEBOS_EXIT_SCANCODE};
 use pf_client_core::menu_nav::MenuEvent;
+use pf_client_core::ring::RingFacts;
+use pf_console_ui::{StreamFacts, StreamUi};
 use punktfunk_core::client::Redial;
 use std::sync::Arc;
 
@@ -259,15 +261,23 @@ impl App {
             wait.as_secs()
         );
         let text = pf_l10n::console::console_notice_reconnecting_attempt(attempt, max);
+        let facts = StreamFacts {
+            notice: Some(&text),
+            ..overlay::facts(self.display, Instant::now())
+        };
+        let look = overlay::look(settings);
+        // A notice comes whole with its first frame, so this one stands for the whole wait.
+        let mut over = StreamUi::default();
+        over.set(&facts, None, &look, &self.fonts);
         let frame = overlay::frame(
             &mut self.console_gl,
             &self.window,
             &self.fonts,
-            &overlay::look(settings),
+            &look,
             self.display,
             overlay::TRANSPARENT,
             |f| {
-                overlay::toast(f, &text, 1.0);
+                over.frame(f.canvas, None, f.ui, f.fonts);
             },
         );
         overlay::drawn(frame, &mut false);
@@ -442,7 +452,7 @@ struct Cx<'a> {
     gl: &'a mut Option<console_flow::ConsoleGl>,
     fonts: &'a pf_console_ui::theme::Fonts,
     /// The overlays' look, from `settings` ([`overlay::look`]).
-    ui: &'a pf_console_ui::theme::Frame,
+    ui: pf_console_ui::theme::Frame,
     display: (u32, u32),
     pads: &'a mut pads::Pads,
     game_controller: &'a sdl3::GamepadSubsystem,
@@ -509,11 +519,12 @@ struct Stream {
     // ---- the dial and the stop dialog ---------------------------------------------------------
     /// "Stop streaming?" — 0 = "Disconnect" focused, 1 = "Cancel" (default on open — safer).
     disconnect: ConfirmDialog,
-    /// The quick-action dial: a pad shortcut or a held Yellow, drawn over the video
-    /// (`core::dial`).
-    ring: pf_console_ui::Ring,
+    /// What is drawn over the video. Its ring is the quick-action dial: a pad shortcut or a held
+    /// Yellow (`core::dial`).
+    over: StreamUi,
     ring_was_open: bool,
-    /// When the dial's facts were last pushed; `None` owes a push on the next tick.
+    /// What the dial's slots read, and when that was gathered; `None` owes it on the next tick.
+    ring_facts: RingFacts,
     ring_facts_at: Option<std::time::Instant>,
     /// The disconnect dialog takes the pads too — see [`Stream::tick_dialog_shortcuts`].
     dialog_was_open: bool,

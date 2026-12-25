@@ -90,10 +90,11 @@ impl ConsoleGl {
     /// Block the swap on the panel, or let it return immediately.
     ///
     /// The menus want the block — `gl_swap_window` is that loop's only sleep. **A stream overlay
-    /// must not have it**: that swap runs on the thread forwarding input, so every toast, dial and
-    /// stats card would cost up to a refresh of input latency, and the overlay already paces
-    /// itself (33 ms while animating, 500 ms steady). Pushed only on a change: nothing else on the
-    /// window sets it. Best-effort: a driver that refuses leaves the caller's cadence in charge.
+    /// must not have it**: that swap runs on the thread forwarding input, so every notice, dial and
+    /// stats panel would cost up to a refresh of input latency, and the overlay already paces
+    /// itself (a pass every 16 ms, a frame only where something changed). Pushed only on a change:
+    /// nothing else on the window sets it. Best-effort: a driver that refuses leaves the caller's
+    /// cadence in charge.
     pub(crate) fn set_swap_interval(&mut self, video: &sdl3::VideoSubsystem, vsync: bool) {
         if self.swap_vsync == Some(vsync) {
             return;

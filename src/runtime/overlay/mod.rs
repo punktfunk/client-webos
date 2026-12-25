@@ -1,12 +1,12 @@
-//! The overlays drawn over live video on the console's GL context: the stats card, the log
-//! tail, the toast, and the stop-streaming dialog. Immediate mode on the kit; the stream loop
-//! keeps its own redraw cadence and its transparent clear for NDL's punch-through plane.
+//! Drawing over live video on the console's GL context: the frame every overlay goes out in, the
+//! log tail and the stop-streaming dialog, both on the kit. `StreamUi` draws the rest. The clear is
+//! transparent for NDL's punch-through plane.
 
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use pf_console_ui::theme::{self, Fonts, PanelStroke, W};
-use punktfunk_core::hud::{HudCorner, HudLine, Role};
+use pf_console_ui::StreamFacts;
 use skia_safe::{Canvas, Color4f, RRect, Rect};
 
 use crate::console::ConsoleGl;
@@ -15,25 +15,17 @@ use crate::services::store;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent};
 
 mod dialog;
-pub(super) mod fade;
+mod fade;
 
 use dialog::{Motion, Press, FOCUS_POP};
 
 /// Design units.
-const STATS_PAD: f32 = 14.0;
-const STATS_LINE: f64 = 14.0;
-const STATS_HINT: f64 = 11.5;
-const STATS_INSET: f32 = 18.0;
-const STATS_CORNER: f32 = 12.0;
 const LOG_PAD: f32 = 10.0;
 const LOG_LINE: f64 = 11.5;
 const LOG_INDENT: f32 = 16.0;
-const TOAST_TOP: f32 = 18.0;
-const TOAST_PAD_X: f32 = 18.0;
-const TOAST_PAD_Y: f32 = 10.0;
-const TOAST_SIZE: f64 = 15.0;
 pub(super) const LOG_LINES: usize = 9;
-const NOTIFICATION_HOLD: Duration = Duration::from_secs(2);
+/// The air under a notice, design units: a television cuts off some of the picture's foot.
+const NOTICE_AIR: f32 = 48.0;
 
 /// One frame's canvas, its look and its size in display units.
 #[derive(Clone, Copy)]
@@ -66,6 +58,20 @@ impl<'a> Frame<'a> {
 pub(super) fn look(settings: &store::Settings) -> theme::Frame {
     let ink = theme::Ink::of(pf_console_ui::palette::palette(&settings.ui_palette));
     theme::Frame::new(ink, settings.reduce_motion, true, 0.0)
+}
+
+/// The look of the frame after one in `look`.
+pub(super) fn next_look(look: &theme::Frame, settings: &store::Settings) -> theme::Frame {
+    let ink = theme::Ink::of(pf_console_ui::palette::palette(&settings.ui_palette));
+    look.next(ink, settings.reduce_motion, true, 0.0)
+}
+
+/// A stream with nothing over it at `now`, for a `display` in the units every overlay draws in.
+pub(super) fn facts(display: (u32, u32), now: Instant) -> StreamFacts<'static> {
+    StreamFacts {
+        pill_air: NOTICE_AIR,
+        ..StreamFacts::new(display, scale(display.1), now)
+    }
 }
 
 /// The kit's own default: 800 design units tall, clamped between a Deck and a 4K panel.
@@ -184,66 +190,8 @@ pub(super) fn wipe(gl: &mut Option<ConsoleGl>, window: &sdl3::video::Window, fon
     Ok(())
 }
 
-/// The log tail's WARN tone, shared with the stats card's warning lines.
+/// The log tail's WARN tone.
 const WARN_AMBER: Color4f = Color4f::new(1.0, 0.76, 0.03, 1.0);
-
-/// Headline bright, breakdowns softer, asides dimmer, warnings amber.
-fn role_tone(ui: &theme::Frame, role: Role) -> Color4f {
-    match role {
-        Role::Primary => ui.fg(1.0),
-        Role::Detail => ui.fg(0.78),
-        Role::Muted => ui.fg(0.6),
-        Role::Warn => WARN_AMBER,
-    }
-}
-
-/// The stats card in `corner`, at `scale` times the display's size (`Settings::stats_scale_pct`).
-pub(super) fn stats(f: &Frame<'_>, lines: &[HudLine], hint: &str, alpha: f32, corner: HudCorner, scale: f32) {
-    let k = f.k * scale;
-    let size = STATS_LINE * f64::from(k);
-    let stride = line_h(size) as f32;
-    let hint_size = STATS_HINT * f64::from(k);
-    let widest = lines
-        .iter()
-        .map(|l| f.fonts.measure(&l.text, W::Medium, size))
-        .fold(f.fonts.measure(hint, W::Regular, hint_size), f32::max);
-    let w = widest + 2.0 * STATS_PAD * k;
-    let h = stride * lines.len() as f32 + line_h(hint_size) as f32 + 2.0 * STATS_PAD * k;
-    let inset = STATS_INSET * f.k;
-    let x = if corner.right() { f.w - inset - w } else { inset };
-    let y = if corner.bottom() { f.h - inset - h } else { inset };
-    let card = Rect::from_xywh(x, y, w, h);
-    let c = f.canvas;
-    alpha_layer(c, card, alpha);
-    c.draw_rrect(
-        RRect::new_rect_xy(card, STATS_CORNER * k, STATS_CORNER * k),
-        &theme::fill(surface(f.ui)),
-    );
-    theme::panel(c, f.ui, card, STATS_CORNER, None, PanelStroke::Plain(0.12), k);
-    let x = f64::from(card.left + STATS_PAD * k);
-    for (i, line) in lines.iter().enumerate() {
-        f.fonts.draw(
-            c,
-            &line.text,
-            x,
-            f64::from(card.top + STATS_PAD * k + stride * (i as f32 + 0.8)),
-            W::Medium,
-            size,
-            role_tone(f.ui, line.role),
-        );
-    }
-    let hint_w = f.fonts.measure(hint, W::Regular, hint_size);
-    f.fonts.draw(
-        c,
-        hint,
-        f64::from(card.center_x() - hint_w / 2.0),
-        f64::from(card.top + STATS_PAD * k + stride * lines.len() as f32) + line_h(hint_size) * 0.8,
-        W::Regular,
-        hint_size,
-        f.ui.fg(0.5),
-    );
-    c.restore();
-}
 
 fn log_tone(ui: &theme::Frame, line: &str) -> Color4f {
     match line.split_whitespace().next() {
@@ -308,39 +256,6 @@ pub(super) fn log(f: &Frame<'_>, cache: &mut LogRows, lines: Vec<String>) {
     }
 }
 
-pub(super) fn toast(f: &Frame<'_>, text: &str, alpha: f32) {
-    pill(f, text, alpha, false);
-}
-
-/// The one-line exit hint at stream start: the toast's pill, bottom centre.
-pub(super) fn exit_hint(f: &Frame<'_>, text: &str, alpha: f32) {
-    pill(f, text, alpha, true);
-}
-
-/// A centred pill of one line, `TOAST_TOP` in from the top or the bottom edge.
-fn pill(f: &Frame<'_>, text: &str, alpha: f32, bottom: bool) {
-    let k = f.k;
-    let size = TOAST_SIZE * f64::from(k);
-    let w = f.fonts.measure(text, W::Medium, size) + 2.0 * TOAST_PAD_X * k;
-    let h = line_h(size) as f32 + 2.0 * TOAST_PAD_Y * k;
-    let y = if bottom { f.h - TOAST_TOP * k - h } else { TOAST_TOP * k };
-    let pill = Rect::from_xywh((f.w - w) / 2.0, y, w, h);
-    let c = f.canvas;
-    alpha_layer(c, pill, alpha);
-    c.draw_rrect(RRect::new_rect_xy(pill, h / 2.0, h / 2.0), &theme::fill(surface(f.ui)));
-    theme::panel(c, f.ui, pill, h / 2.0 / k, None, PanelStroke::Edge, k);
-    f.fonts.draw(
-        c,
-        text,
-        f64::from(pill.left + TOAST_PAD_X * k),
-        f64::from(pill.top + TOAST_PAD_Y * k) + line_h(size) * 0.8,
-        W::Medium,
-        size,
-        f.ui.fg(1.0),
-    );
-    c.restore();
-}
-
 /// What a [`ConfirmDialog`] event did.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum ConfirmAction {
@@ -380,7 +295,7 @@ impl ConfirmDialog {
             subtitle,
             label,
             focus: None,
-            fade: fade::ModalFade::modal(),
+            fade: fade::ModalFade::new(),
             focus_anim: None,
             press: Press::default(),
             hover_close: false,
@@ -403,7 +318,7 @@ impl ConfirmDialog {
         self.last_draw = None;
         self.focus = Some(focus);
         self.press = Press::default();
-        self.fade.reopen();
+        self.fade.open();
         self.focus_anim = Some(Instant::now());
     }
 
@@ -567,38 +482,6 @@ impl ConfirmDialog {
     }
 }
 
-/// A transient message with a hold-then-fade lifetime.
-pub(super) struct Notification {
-    text: String,
-    shown_at: Option<Instant>,
-}
-
-impl Notification {
-    pub(super) fn new() -> Self {
-        Self {
-            text: String::new(),
-            shown_at: None,
-        }
-    }
-
-    pub(super) fn show(&mut self, text: impl Into<String>) {
-        self.text = text.into();
-        self.shown_at = Some(Instant::now());
-    }
-
-    /// The text and its alpha while visible; clears itself once faded.
-    pub(super) fn frame(&mut self) -> Option<(&str, f32)> {
-        let at = self.shown_at?;
-        match fade::hold_alpha(at, NOTIFICATION_HOLD, fade::OVERLAY_FADE) {
-            Some(alpha) => Some((&self.text, alpha)),
-            None => {
-                self.shown_at = None;
-                None
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod dialog_tests {
     use super::*;
@@ -637,5 +520,36 @@ mod dialog_tests {
         assert!(dialog.frame().is_some());
         dialog.dismiss();
         assert!(dialog.tick());
+    }
+}
+
+#[cfg(test)]
+mod stream_ui_tests {
+    use super::*;
+    use pf_console_ui::{Painted, StreamUi};
+
+    /// The reconnect notice is drawn once for its whole wait, and a frame that painted nothing is
+    /// what makes `Hud::draw` wipe the window.
+    #[test]
+    fn a_notice_is_whole_in_one_frame_and_leaves_a_blank_one() {
+        let fonts = theme::build_fonts().unwrap();
+        let look = theme::Frame::default();
+        let size = (1920, 1080);
+        let mut target = skia_safe::surfaces::raster_n32_premul((1920, 1080)).unwrap();
+        let mut over = StreamUi::default();
+        let start = Instant::now();
+        let mut pass = |notice, after| {
+            let at = start + Duration::from_millis(after);
+            let facts = StreamFacts {
+                notice,
+                ..facts(size, at)
+            };
+            let draws = over.set(&facts, None, &look, &fonts);
+            draws.then(|| over.frame(target.canvas(), None, &look, &fonts) == Painted::Rects(&[]))
+        };
+        assert_eq!(pass(Some("Reconnecting"), 0), Some(false));
+        assert_eq!(pass(Some("Reconnecting"), 500), None);
+        assert_eq!(pass(None, 1_000), Some(true));
+        assert_eq!(pass(None, 1_016), None);
     }
 }
