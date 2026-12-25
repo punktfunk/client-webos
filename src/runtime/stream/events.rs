@@ -49,7 +49,7 @@ impl Stream {
         // never keeps a key the host let go of.
         let hid_owned_key = hid_keys
             && !self.disconnect.is_open()
-            && !self.ring.open()
+            && !self.over.ring.open()
             && matches!(event, Event::KeyDown { scancode: Some(_), .. });
         let key_admitted = !hid_owned_key && self.remote_gate.admits(&event, now);
         let remote = self.remote_keys.edge(&event, key_admitted);
@@ -82,7 +82,7 @@ impl Stream {
             } => {
                 self.focused = true;
                 // Focus loss zeroed the sticks on the host; one held through it comes back here.
-                if !self.disconnect.is_open() && !self.ring.open() {
+                if !self.disconnect.is_open() && !self.over.ring.open() {
                     for slot in cx.pads.iter() {
                         slot.resend_sticks(cx.connected);
                     }
@@ -123,36 +123,31 @@ impl Stream {
             // Dialog open: navigate it only, don't forward input to the host. A key only if
             // the remote pressed it: a pad's echo would move it a second time.
             _ if self.disconnect.is_open() => {
-                if key_admitted {
-                    match self.disconnect.handle_event(&event, remote_press) {
-                        Some(ConfirmAction::Confirmed) => {
-                            tracing::info!("disconnecting to menu");
-                            self.client_initiated_disconnect = true;
-                            cx.connected.disconnect_quit();
-                            self.disconnect.dismiss();
-                            self.pending_outcome = Some(StreamOutcome::ReturnToMenu);
-                        }
-                        Some(ConfirmAction::Dismissed) => self.hud.redraw_now(),
-                        Some(ConfirmAction::Navigated) | None => {}
-                    }
+                if key_admitted && self.disconnect.handle_event(&event, remote_press) == Some(ConfirmAction::Confirmed)
+                {
+                    tracing::info!("disconnecting to menu");
+                    self.client_initiated_disconnect = true;
+                    cx.connected.disconnect_quit();
+                    self.disconnect.dismiss();
+                    self.pending_outcome = Some(StreamOutcome::ReturnToMenu);
                 }
             }
             // Dial open: the remote's keys drive it, and no key or pointer input reaches
             // the host. The pad drives it through `dial`, so its echo must not.
             // Back first: it closes the dial and SDL3 gives it no keycode.
-            _ if self.ring.open() && remote_press == Some(RemoteKey::Back) && key_admitted => {
-                self.ring.menu(MenuEvent::Back);
+            _ if self.over.ring.open() && remote_press == Some(RemoteKey::Back) && key_admitted => {
+                self.over.menu(MenuEvent::Back);
             }
             Event::KeyDown {
                 keycode: Some(k),
                 repeat: false,
                 ..
-            } if self.ring.open() && key_admitted => {
+            } if self.over.ring.open() && key_admitted => {
                 if let Some(ev) = crate::platform::webos::input::menu_event_for_key(k) {
-                    self.ring.menu(ev);
+                    self.over.menu(ev);
                 }
             }
-            _ if self.ring.open() && (event.is_keyboard() || event.is_text() || event.is_mouse()) => {}
+            _ if self.over.ring.open() && (event.is_keyboard() || event.is_text() || event.is_mouse()) => {}
             // Scancode keys are real game input — forward only, never open the dialog.
             Event::KeyDown { scancode: Some(sc), .. } if !hid_keys && (key_admitted || osk) => {
                 if let Some(ev) = keyboard::key_event(sc, true) {
@@ -210,13 +205,13 @@ impl Stream {
                 self.pad_out(cx, which, outs)?;
             }
             Event::GamepadAxisMotion { which, axis, value, .. } => {
-                let open = self.ring.open();
+                let open = self.over.ring.open();
                 let Some(slot) = cx.pads.get_mut(which) else {
                     return ControlFlow::Continue(());
                 };
                 if matches!(axis, sdl3::gamepad::Axis::LeftX | sdl3::gamepad::Axis::LeftY) {
                     if let Some(ev) = slot.dial.left_stick(axis == sdl3::gamepad::Axis::LeftX, value, open) {
-                        self.ring.menu(ev);
+                        self.over.menu(ev);
                     }
                 }
                 if !open {
@@ -320,14 +315,14 @@ impl Stream {
     }
 
     fn pad_button(&mut self, cx: &mut Cx<'_>, id: JoystickId, bit: u32, down: bool) {
-        let open = self.ring.open();
+        let open = self.over.ring.open();
         let Some(slot) = cx.pads.get_mut(id) else {
             return;
         };
         match slot.dial.button(bit, down, open) {
             PadRoute::Forward => cx.connected.send_input(&gamepad::bit_event(bit, down, slot.index)),
             PadRoute::Menu(ev) => {
-                self.ring.menu(ev);
+                self.over.menu(ev);
             }
             PadRoute::Drop => {}
         }

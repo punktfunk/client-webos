@@ -37,8 +37,9 @@ and `platform/webos` (the SDL3 and hardware boundary — input, NDL video, audio
 - **`console`** hosts the shell on a GL context on the app's window (Linux-only; Skia prebuilt
   for armv7/aarch64; macOS/Windows stub out `runtime`).
 - **`runtime`** alternates `console_flow` (menu) and `stream` on `StreamOutcome`. The menu
-  reloads settings on entry. `runtime::overlay` draws the stream overlays (stats, log, toast,
-  stop dialog) on the same context over a transparent clear.
+  reloads settings on entry. `pf_console_ui::StreamUi` draws what is over a stream (stats,
+  notices, exit hint, dial); `runtime::overlay` puts it on the same context over a transparent
+  clear, with this client's log tail and stop dialog.
 
 ## Invariants worth knowing before you edit
 

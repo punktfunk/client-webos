@@ -10,7 +10,7 @@
 //! 4. the stop dialog's openers and its hand-over of input ([`Stream::tick_dialog_shortcuts`]);
 //! 5. the colour keys' actions and the hold toast ([`Stream::tick_remote_actions`]);
 //! 6. pointer capture, the HID grab and who draws the pointer ([`Stream::sync_capture`]);
-//! 7. the dialog's own frame ([`Stream::tick_dialog`]), pad feedback, the overlays
+//! 7. the dialog's own frame ([`Stream::tick_dialog`]), pad feedback, what is over the video
 //!    ([`hud::Hud::draw`]);
 //! 8. whether the session is over ([`Stream::ended`]).
 
@@ -20,7 +20,7 @@ use super::*;
 use crate::core::dial::Press;
 use crate::platform::webos::input::{WEBOS_EXIT_SCANCODE, WEBOS_HOME_SCANCODE};
 use pf_client_core::overlay_actions::{OverlayConfig, RingPlatform, SlotId};
-use pf_client_core::ring::{RingCommand, RingFacts, RingInput};
+use pf_client_core::ring::{RingCommand, RingInput};
 use pf_client_core::shortcuts::{key_events, Action, Out, OwedEdges, Phase};
 use punktfunk_core::client::NativeClient;
 use punktfunk_core::hud::StatsVerbosity;
@@ -74,7 +74,7 @@ impl App {
         // forwarding since Wayland has nowhere left to route motion. aurora-tv never hides its
         // window either — stays mapped, cleared fully transparent so the video shows through.
         // Cosmetic like every overlay frame: a TV panel up at this moment must not end the app.
-        // A wipe that could not draw stays owed (`hud::Hud`'s `was_active`).
+        // A wipe that could not draw stays owed (`hud::Hud`'s `owed`).
         let initial_wipe = overlay::wipe(&mut self.console_gl, &self.window, &self.fonts);
         // Local pointer hidden while "Cursor capture" is on, where the TV allows it — otherwise it
         // and the host's own forwarded-position cursor read as "the pointer doesn't match the mouse".
@@ -216,8 +216,9 @@ impl App {
                 pf_l10n::console::console_webos_stop_body(),
                 pf_l10n::console::console_webos_stop_confirm(),
             ),
-            ring: pf_console_ui::Ring::new(),
+            over: StreamUi::default(),
             ring_was_open: false,
+            ring_facts: RingFacts::default(),
             ring_facts_at: None,
             dialog_was_open: false,
             ring_stats: false,
@@ -228,13 +229,13 @@ impl App {
             notice: None,
         };
 
-        let ui = overlay::look(settings);
+        stream.over.begin(Instant::now());
         let outcome = {
             let mut cx = Cx {
                 window: &self.window,
                 gl: &mut self.console_gl,
                 fonts: &self.fonts,
-                ui: &ui,
+                ui: overlay::look(settings),
                 display: self.display,
                 pads: &mut self.pads,
                 game_controller: &self.game_controller,
@@ -343,7 +344,7 @@ impl Stream {
         // Unconditional so both feedback planes keep draining with no pad attached.
         cx.connected.pump_feedback_once(cx.pads);
         // Skipped while the dialog owns the canvas.
-        self.hud.draw(cx, &mut self.ring, dialog_shown);
+        self.hud.draw(cx, &mut self.over, &self.ring_facts, dialog_shown);
         self.ended(cx)
     }
 
@@ -366,18 +367,24 @@ impl Stream {
 
     /// Opens the dial at screen centre, or closes it if open.
     pub(super) fn toggle_ring(&mut self, cx: &mut Cx<'_>) {
-        self.ring.set_facts(&ring_facts(
+        self.gather_ring_facts(cx);
+        self.over.ring.input(RingInput::Toggle {
+            x: cx.display.0 as f32 / 2.0,
+            y: cx.display.1 as f32 / 2.0,
+        });
+    }
+
+    /// What the dial shows of the session now, for the next pass over the video.
+    fn gather_ring_facts(&mut self, cx: &Cx<'_>) {
+        self.ring_facts_at = Some(Instant::now());
+        self.ring_facts = ring_facts(
             cx.settings,
             cx.connected,
             self.hud.tier(),
             self.native_mode,
             pad_mask(cx.pads),
             self.kind_setting,
-        ));
-        self.ring.input(RingInput::Toggle {
-            x: cx.display.0 as f32 / 2.0,
-            y: cx.display.1 as f32 / 2.0,
-        });
+        );
     }
 
     /// The dial: hand the pads over on its open/close edge, keep its facts current, and act on
@@ -385,7 +392,7 @@ impl Stream {
     fn tick_ring(&mut self, cx: &mut Cx<'_>) -> ControlFlow<StreamOutcome> {
         // The dial took the pad: the host must see nothing held. On close the sticks are
         // re-sent, since SDL only reports changes and a held stick would stay dead there.
-        let ring_open = self.ring.open();
+        let ring_open = self.over.ring.open();
         if ring_open != self.ring_was_open {
             self.ring_was_open = ring_open;
             self.ring_facts_at = None;
@@ -405,24 +412,13 @@ impl Stream {
         // Throttled: building them allocates, and this runs every 2 ms tick. A command or a fresh
         // open clears the stamp, so the dial never shows its own change late.
         if ring_open && self.ring_facts_at.is_none_or(|at| at.elapsed() >= RING_FACTS_EVERY) {
-            self.ring_facts_at = Some(Instant::now());
-            self.ring.set_facts(&ring_facts(
-                cx.settings,
-                cx.connected,
-                self.hud.tier(),
-                self.native_mode,
-                pad_mask(cx.pads),
-                self.kind_setting,
-            ));
+            self.gather_ring_facts(cx);
         }
-        self.ring.tick();
-        while let Some(cmd) = self.ring.take_command() {
+        while let Some(cmd) = self.over.ring.take_command() {
             tracing::info!(?cmd, "dial");
             self.ring_facts_at = None;
             self.ring_command(cx, cmd)?;
         }
-        // Host actions: this client keeps no action cache, so their slots stay dimmed.
-        drop(self.ring.take_cmds());
         send_all(cx.connected, self.owed.due(Instant::now()));
         ControlFlow::Continue(())
     }
@@ -566,16 +562,17 @@ impl Stream {
             tracing::info!("EXIT gesture — opening disconnect dialog");
             self.disconnect.open(1, cx.fonts, cx.display);
         }
-        // The dialog owns input and the canvas, so the dial gives way to it.
-        if self.disconnect.is_open() && self.ring.open() {
-            self.ring.input(RingInput::Cancel);
-        }
         // The dialog swallows every pad event while it is up, so it takes the pads the way
         // the dial does: whatever the host holds is released on the way in. On the way out
         // each pad's bookkeeping starts over, since presses, releases and stick moves made
         // inside the dialog never reached it (a release the host already had is harmless), and
         // the sticks are re-sent because SDL reports only changes.
         let dialog_open = self.disconnect.is_open();
+        // The dialog owns input and the canvas, so the dial gives way to it: a new one, since a
+        // cancelled one would wind in over the video once the dialog is gone.
+        if dialog_open && (!self.dialog_was_open || self.over.ring.open()) {
+            self.over.ring = Default::default();
+        }
         if dialog_open != self.dialog_was_open {
             self.dialog_was_open = dialog_open;
             for slot in cx.pads.iter_mut() {
@@ -607,7 +604,7 @@ impl Stream {
         let dialog_open = self.disconnect.is_open();
         // `|`, not `||`: the green key's edge must be read every tick, and so must the dial's.
         if (std::mem::take(&mut self.green_pressed) && !dialog_open) | std::mem::take(&mut self.ring_stats) {
-            self.hud.cycle_stats();
+            self.hud.cycle_stats(cx.connected);
         }
         // The dialog takes the remote: a press it swallowed must not act once it closes.
         if dialog_open {
@@ -615,7 +612,7 @@ impl Stream {
         }
         match self.yellow.poll(Instant::now()) {
             // The open dial swallows a tap.
-            Some(Press::Tap) if !self.ring.open() => {
+            Some(Press::Tap) if !self.over.ring.open() => {
                 cycle_log_overlay();
                 self.hud.redraw_now(); // with the new state
             }
@@ -649,7 +646,7 @@ impl Stream {
         // every motion, so a stream that kept them under the launcher left Home with no
         // pointer and a warp per remote move. The hand-back needs the repaint nudge.
         let want_captured = cx.settings.cursor_capture() && !self.disconnect.is_open() && self.focused;
-        let hid_active = self.focused && !self.disconnect.is_open() && !self.ring.open();
+        let hid_active = self.focused && !self.disconnect.is_open() && !self.over.ring.open();
         if let Some(hid) = &self.hid {
             // Deactivating releases whatever HID held on the host.
             hid.set_active(hid_active);
@@ -690,7 +687,7 @@ impl Stream {
                 cx.gl,
                 cx.window,
                 cx.fonts,
-                cx.ui,
+                &cx.ui,
                 cx.display,
                 overlay::TRANSPARENT,
                 |f| {
@@ -702,12 +699,10 @@ impl Stream {
             }
         } else if !shown && animating {
             // Close-fade just finished. Confirmed Disconnect: end now, nothing to wipe
-            // since the pre-stream UI takes the canvas next.
+            // since the pre-stream UI takes the canvas next. Cancel/Back: `hud` clears it.
             if let Some(outcome) = self.pending_outcome.take() {
                 return ControlFlow::Break(outcome);
             }
-            // Cancel/Back: wipe the last frame so it doesn't stick over the video.
-            let _ = self.hud.wipe(cx);
         }
         ControlFlow::Continue(shown)
     }
@@ -767,6 +762,7 @@ pub(super) fn pad_mask(pads: &pads::Pads) -> u16 {
 }
 
 /// What the dial's slots read this frame. The controller mouse targets `pads` ([`pad_mask`]).
+/// This client keeps no action cache, so the slots for host actions stay dimmed.
 pub(super) fn ring_facts(
     settings: &store::Settings,
     connected: &session::Connected,

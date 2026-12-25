@@ -43,11 +43,11 @@ Build/check/lint/test, preview, and license metadata use `--locked` to preserve 
 ## UI rendering
 
 The menu is the shared shell (`pf_console_ui`) on Skia over its own GL context (`console::gl`).
-The stream loop draws its overlays on the same context: 33ms/500ms cadence, transparent clear for
-the NDL plane.
+The stream loop draws `StreamUi` on the same context: one `set` every 16 ms, a frame only where it
+asks for one, transparent clear for the NDL plane.
 
 - **Over the stream there is no framebuffer to blur**: the video sits on a hardware plane the GL
-  context cannot read, so overlay cards are opaque.
+  context cannot read, so this client's own cards are opaque.
 - **The drawable can differ from the display mode** on webOS: pointer events arrive in window
   units and the shell hit-tests in surface pixels (`console_flow::pointer_scale`).
 - **Slow frames are GPU raster inside the shared shell, not this client** (measured on the TV).
