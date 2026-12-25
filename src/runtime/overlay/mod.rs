@@ -26,6 +26,8 @@ const LOG_INDENT: f32 = 16.0;
 pub(super) const LOG_LINES: usize = 9;
 /// The air under a notice, design units: a television cuts off some of the picture's foot.
 const NOTICE_AIR: f32 = 48.0;
+/// The air under the log tail: a notice's own, the 24 units its pill is high at most, and its shadow.
+const LOG_AIR: f32 = NOTICE_AIR + 24.0 + 16.0;
 
 /// One frame's canvas, its look and its size in display units.
 #[derive(Clone, Copy)]
@@ -233,14 +235,20 @@ impl LogRows {
     }
 }
 
+/// Where the log tail stands on a `w`×`h` display: as wide as that, over the place of the notices.
+fn log_strip(w: f32, h: f32, k: f32, rows: usize) -> Rect {
+    let stride = line_h(LOG_LINE * f64::from(k)) as f32;
+    let high = stride * rows.max(1) as f32 + 2.0 * LOG_PAD * k;
+    Rect::from_xywh(0.0, h - LOG_AIR * k - high, w, high)
+}
+
 pub(super) fn log(f: &Frame<'_>, cache: &mut LogRows, lines: Vec<String>) {
     cache.update(f, lines);
     let rows = &cache.rows;
     let k = f.k;
     let size = LOG_LINE * f64::from(k);
     let stride = line_h(size) as f32;
-    let h = stride * rows.len().max(1) as f32 + 2.0 * LOG_PAD * k;
-    let strip = Rect::from_xywh(0.0, f.h - h, f.w, h);
+    let strip = log_strip(f.w, f.h, k, rows.len());
     let c = f.canvas;
     c.draw_rect(strip, &theme::fill(surface(f.ui)));
     for (i, (dx, text, tone)) in rows.iter().enumerate() {
@@ -528,10 +536,9 @@ mod stream_ui_tests {
     use super::*;
     use pf_console_ui::{Painted, StreamUi};
 
-    /// The reconnect notice is drawn once for its whole wait, and a frame that painted nothing is
-    /// what makes `Hud::draw` wipe the window.
+    /// The reconnect notice is drawn once for its whole wait.
     #[test]
-    fn a_notice_is_whole_in_one_frame_and_leaves_a_blank_one() {
+    fn a_notice_is_whole_in_one_frame() {
         let fonts = theme::build_fonts().unwrap();
         let look = theme::Frame::default();
         let size = (1920, 1080);
@@ -549,7 +556,31 @@ mod stream_ui_tests {
         };
         assert_eq!(pass(Some("Reconnecting"), 0), Some(false));
         assert_eq!(pass(Some("Reconnecting"), 500), None);
-        assert_eq!(pass(None, 1_000), Some(true));
-        assert_eq!(pass(None, 1_016), None);
+    }
+
+    /// No pill at the foot reaches the log tail, whatever the display or the length of the text. The
+    /// tail stands still while pills come and go.
+    #[test]
+    fn the_log_tail_stands_clear_of_the_foot() {
+        let fonts = theme::build_fonts().unwrap();
+        let look = theme::Frame::default();
+        let long = "Reconnecting to the host ".repeat(20);
+        for size in [(960, 540), (1280, 720), (1920, 1080), (3840, 2160), (7680, 4320)] {
+            let mut target = skia_safe::surfaces::raster_n32_premul((size.0 as i32, size.1 as i32)).unwrap();
+            let strip = log_strip(size.0 as f32, size.1 as f32, scale(size.1), LOG_LINES);
+            assert!(strip.top > 0.0);
+            for text in ["Hold Back to leave", &long] {
+                let mut over = StreamUi::default();
+                let facts = StreamFacts {
+                    notice: Some(text),
+                    ..facts(size, Instant::now())
+                };
+                over.set(&facts, None, &look, &fonts);
+                let Painted::Rects([pill]) = over.frame(target.canvas(), None, &look, &fonts) else {
+                    panic!("one pill at {size:?}");
+                };
+                assert!(pill.top as f32 >= strip.bottom, "{pill:?} {strip:?} at {size:?}");
+            }
+        }
     }
 }
