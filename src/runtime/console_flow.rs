@@ -52,7 +52,6 @@ pub(super) fn run(
     let store = Arc::new(ConsoleStore::new(state, writer));
     let handles = ConsoleHandles::new();
     let client = Client {
-        device_name: super::DEVICE_NAME.into(),
         build: format!(
             "punktfunk-webos {} (webos {})",
             crate::core::VERSION,
