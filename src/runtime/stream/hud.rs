@@ -11,13 +11,14 @@ use pf_console_ui::Painted;
 use punktfunk_core::hud::{self as core_hud, Extra, HudCorner, HudLine, Role, StatsSnapshot, StatsVerbosity};
 use punktfunk_core::quic::v2::hello::{RoleEcho, ScreenEcho, ScreenWish};
 use punktfunk_core::quic::LaunchOutcome;
+use skia_safe::utils::new_null_canvas;
 
 /// Time between two passes. The loop runs every 2 ms; nothing over the video needs more than 60 Hz.
 const PASS_EVERY: Duration = Duration::from_millis(16);
 /// The log tail is read again this often: reading it takes the lock every log write takes.
 const LOG_EVERY: Duration = Duration::from_millis(500);
-/// How long a notice stands.
-const NOTICE_FOR: Duration = Duration::from_millis(2_400);
+/// How long a notice stands before it fades.
+const NOTICE_FOR: Duration = Duration::from_secs(2);
 /// How long a freeze-until-reanchor hold must last before the notice names it. An RFI recovery
 /// lifts a hold within a round trip and the startup capacity probe's own loss clears at the
 /// burst's end; a notice for those flashed on every blip and said nothing the picture did not.
@@ -160,14 +161,12 @@ impl Hud {
         overlay::drawn(result, &mut self.warned)
     }
 
-    /// One pass over the video, unless the stop dialog has a frame of its own on screen
-    /// (`dialog_shown`). It draws where `over` or the log tail asks for it, both in one frame,
-    /// since every frame starts from a cleared canvas.
+    /// One pass over the video. It draws where `over` or the log tail asks for it, both in one
+    /// frame, since every frame starts from a cleared canvas. While the stop dialog has a frame of
+    /// its own on screen (`dialog_shown`) time passes for `over` unseen: a notice that ends under
+    /// the dialog must not fade out after it.
     pub(super) fn draw(&mut self, cx: &mut Cx<'_>, over: &mut StreamUi, ring: &RingFacts, dialog_shown: bool) {
-        if dialog_shown {
-            self.owed = true;
-            return;
-        }
+        self.owed |= dialog_shown;
         let now = Instant::now();
         // `StreamUi` moves by the time between two `set`s, so an unpaced `set` whose frame is left
         // out would lose that time.
@@ -183,7 +182,7 @@ impl Hud {
             self.snap = Some(snap);
             self.lay_lines();
         }
-        self.notice = self.notice.take().filter(|(_, since)| since.elapsed() < NOTICE_FOR);
+        self.notice = self.notice.take().filter(|(_, since)| stands(*since, now));
         let exit = (cx.settings.exit_hint && over.says_exit()).then(|| exit_hint_text(cx.pads));
         let facts = StreamFacts {
             stats: self.shows_stats().then_some(&self.lines[..]),
@@ -195,6 +194,13 @@ impl Hud {
             ..overlay::facts(cx.display, now)
         };
         let moved = over.set(&facts, None, &cx.ui, cx.fonts);
+        if dialog_shown {
+            if moved {
+                over.frame(&new_null_canvas(), None, &cx.ui, cx.fonts);
+                cx.ui = overlay::next_look(&cx.ui, cx.settings);
+            }
+            return;
+        }
         let log_due = log_overlay_state() != LogOverlayState::Off
             && self.logged_at.is_none_or(|at| now.duration_since(at) >= LOG_EVERY);
         if !(moved || log_due || self.owed) {
@@ -216,14 +222,24 @@ impl Hud {
                 if let Some(lines) = log_lines {
                     overlay::log(f, log_rows, lines);
                 }
-                blank &= matches!(over.frame(f.canvas, None, f.ui, f.fonts), Painted::Rects([]));
+                blank &= is_blank(over.frame(f.canvas, None, f.ui, f.fonts));
             },
         );
         cx.ui = overlay::next_look(&cx.ui, cx.settings);
-        // Nothing else clears this window once the last of it is gone. A frame that could not draw
-        // stays owed.
+        // Nothing else clears this window once the last of it has faded out. A frame that could not
+        // draw stays owed.
         self.owed = !(self.drawn(frame) && (!blank || self.drawn(overlay::wipe(cx.gl, cx.window, cx.fonts))));
     }
+}
+
+/// Whether a notice said `since` still stands at `now`. Without it `StreamUi` fades it out.
+fn stands(since: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(since) < NOTICE_FOR
+}
+
+/// Whether a frame of `StreamUi` drew nothing. A part that fades out still draws.
+fn is_blank(painted: Painted<'_>) -> bool {
+    matches!(painted, Painted::Rects([]))
 }
 
 /// The line a launch verdict owes the player, once per verdict: `told` is the last one read.
@@ -349,7 +365,62 @@ fn tv_extras(connected: &session::Connected, prev_cpu: &mut Option<(u64, Instant
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pf_console_ui::theme;
     use punktfunk_core::quic::v2::hello::RoleReason;
+
+    /// Passes over a stream whose only notice is said at the start, for four seconds, the ones for
+    /// which `under` holds unseen. Answers each frame on the canvas: its time, and whether it was
+    /// blank.
+    fn notice_frames(under: impl Fn(Duration) -> bool) -> Vec<(Duration, bool)> {
+        let (fonts, look) = (theme::build_fonts().unwrap(), theme::Frame::default());
+        let mut target = skia_safe::surfaces::raster_n32_premul((1280, 720)).unwrap();
+        let (mut over, start, mut owed) = (StreamUi::default(), Instant::now(), false);
+        let mut frames = Vec::new();
+        for pass in 0..250 {
+            let at = PASS_EVERY * pass;
+            let now = start + at;
+            let facts = StreamFacts {
+                notice: stands(start, now).then_some("Reconnecting"),
+                ..overlay::facts((1280, 720), now)
+            };
+            let moved = over.set(&facts, None, &look, &fonts);
+            owed |= under(at);
+            if under(at) {
+                if moved {
+                    over.frame(&new_null_canvas(), None, &look, &fonts);
+                }
+            } else if moved || std::mem::take(&mut owed) {
+                owed = false;
+                frames.push((at, is_blank(over.frame(target.canvas(), None, &look, &fonts))));
+            }
+        }
+        frames
+    }
+
+    /// A notice this client ends is drawn on through its fade, and only then comes the one blank
+    /// frame that has the window wiped.
+    #[test]
+    fn the_wipe_waits_for_a_notice_to_fade_out() {
+        let frames = notice_frames(|_| false);
+        let ((gone, blank), drawn) = frames.split_last().unwrap();
+        assert!(*blank && drawn.iter().all(|(_, blank)| !blank));
+        assert!(drawn.iter().filter(|(at, _)| *at >= NOTICE_FOR).count() > 10);
+        let fade = *gone - NOTICE_FOR;
+        assert!(fade < Duration::from_secs(1), "{fade:?}");
+    }
+
+    /// What ended under the stop dialog does not come back to fade out after it.
+    #[test]
+    fn a_notice_that_ends_under_the_dialog_stays_gone() {
+        let dialog = |at: Duration| at >= Duration::from_secs(1) && at < Duration::from_secs(3);
+        let frames = notice_frames(dialog);
+        let after: Vec<bool> = frames
+            .iter()
+            .filter(|(at, _)| *at >= Duration::from_secs(3))
+            .map(|(_, blank)| *blank)
+            .collect();
+        assert_eq!(after, [true]);
+    }
 
     /// A shared screen takes the one slot; a lost wish is said; an honoured one or an older host is not.
     #[test]
