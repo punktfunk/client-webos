@@ -136,6 +136,8 @@ pub struct NdlVideo {
     codec: NdlCodec,
     /// The player's queue ahead of the decoder: each feed waits for room in it.
     input: input::InputQueue,
+    /// The stream's frame rate in millihertz, `0` where the load knows none. See [`shape`].
+    rate_mhz: u32,
     /// The picture as [`shape`] hands it to the player. Taken under the FFI lock.
     shaped: Mutex<Vec<u8>>,
 }
@@ -156,7 +158,7 @@ impl NdlVideo {
         let first_frame = {
             let _ffi = lock_ffi();
             let mut shaped = self.shaped.lock().unwrap();
-            let au = shape::shape(self.codec, au, &mut shaped);
+            let au = shape::shape(self.codec, self.rate_mhz, au, &mut shaped);
             let fed = self.input.feed(au.len(), || self.fns.video_play(au, pts_ms));
             // The clock is read only on a refusal: this runs under the FFI lock every frame.
             match &fed {

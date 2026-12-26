@@ -44,7 +44,8 @@ impl NdlVideo {
     /// Load NDL video stream. Calls `NDL_DirectMediaInit` on first use.
     ///
     /// `audio` is the plane's prime budget, or `None` for a video-only load; `plane_channels` is
-    /// its width, 2 or 6. The budget is how long the load waits for `LOADCOMPLETED` before
+    /// its width, 2 or 6. `rate_mhz` is the stream's frame rate, `0` where there is none to name.
+    /// The budget is how long the load waits for `LOADCOMPLETED` before
     /// starting the stream unconfirmed — see [`super::super::AUDIO_PRIME_BUDGET`] and
     /// [`super::super::AUDIO_PROVE_BUDGET`]. The audio request itself is a probe: it fails silently on
     /// unsupported models, which retries video-only.
@@ -55,6 +56,7 @@ impl NdlVideo {
         codec: NdlCodec,
         audio: Option<Duration>,
         plane_channels: u8,
+        rate_mhz: u32,
     ) -> Result<Self> {
         // Every load, not only a connect's: a stale role hangs the load itself.
         ensure_media_role()?;
@@ -77,7 +79,7 @@ impl NdlVideo {
             // (failed load may hold decoder resources); snapshot precedes attempt, so settle
             // can't wait out an already-spent UNLOADCOMPLETED.
             let unloads_before = super::super::unload_count();
-            match Self::try_load(fns, codec, video, Some(budget), plane_channels) {
+            match Self::try_load(fns, codec, video, Some(budget), plane_channels, rate_mhz) {
                 Ok(loaded) => return Ok(loaded),
                 // WARN: video-only load streams unpaced (#188), every symptom misattributed.
                 Err(e) => tracing::warn!(
@@ -88,7 +90,7 @@ impl NdlVideo {
             // Rejected load's callbacks indistinguishable from retry's; let them land first.
             settle_before_retry(unloads_before);
         }
-        Self::try_load(fns, codec, video, None, plane_channels)
+        Self::try_load(fns, codec, video, None, plane_channels, rate_mhz)
     }
 
     /// One `NDL_DirectMediaLoad` attempt, given its budget to report `LOADCOMPLETED` — priming
@@ -102,6 +104,7 @@ impl NdlVideo {
         video: ffi::VideoInfo,
         audio: Option<Duration>,
         plane_channels: u8,
+        rate_mhz: u32,
     ) -> Result<Self> {
         let mut info = ffi::DataInfo {
             video,
@@ -142,6 +145,7 @@ impl NdlVideo {
             applied_hdr: Mutex::new(None),
             codec,
             input: super::input::InputQueue::new(),
+            rate_mhz,
             shaped: Mutex::new(Vec::new()),
         })
     }
