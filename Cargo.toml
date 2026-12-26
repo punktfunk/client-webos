@@ -47,17 +47,17 @@ rustls = { version = "0.23", features = ["aws_lc_rs"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 # Same revision for shared types.
-punktfunk-core = { git = "https://git.unom.io/unom/punktfunk", rev = "575eea1fca86d717fa5f6efeedf6e28c48f842cd", features = ["quic", "chacha-aws-lc-rs", "aes-aws-lc-rs", "l10n"] }
-pf-client-core = { git = "https://git.unom.io/unom/punktfunk", rev = "575eea1fca86d717fa5f6efeedf6e28c48f842cd", default-features = false, features = ["fetch"] }
+punktfunk-core = { git = "https://git.unom.io/unom/punktfunk", rev = "9a519df7262c1d106cfde28be5d92257f8e314fd", features = ["quic", "chacha-aws-lc-rs", "aes-aws-lc-rs", "l10n"] }
+pf-client-core = { git = "https://git.unom.io/unom/punktfunk", rev = "9a519df7262c1d106cfde28be5d92257f8e314fd", default-features = false, features = ["fetch"] }
 # The words the kit and the core show; this client reads the `client` and `console` parts too.
-pf-l10n = { git = "https://git.unom.io/unom/punktfunk", rev = "575eea1fca86d717fa5f6efeedf6e28c48f842cd", default-features = false, features = ["client", "console", "host"] }
+pf-l10n = { git = "https://git.unom.io/unom/punktfunk", rev = "9a519df7262c1d106cfde28be5d92257f8e314fd", default-features = false, features = ["client", "console", "host"] }
 # The program the consoles share.
-pf-console-app = { git = "https://git.unom.io/unom/punktfunk", rev = "575eea1fca86d717fa5f6efeedf6e28c48f842cd" }
+pf-console-app = { git = "https://git.unom.io/unom/punktfunk", rev = "9a519df7262c1d106cfde28be5d92257f8e314fd" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-cros-codecs = { git = "https://git.unom.io/unom/punktfunk", rev = "575eea1fca86d717fa5f6efeedf6e28c48f842cd" }
-pf-bitstream = { git = "https://git.unom.io/unom/punktfunk", rev = "575eea1fca86d717fa5f6efeedf6e28c48f842cd" }
-pf-console-ui = { git = "https://git.unom.io/unom/punktfunk", rev = "575eea1fca86d717fa5f6efeedf6e28c48f842cd", default-features = false, features = ["gl"] }
+cros-codecs = { git = "https://git.unom.io/unom/punktfunk", rev = "9a519df7262c1d106cfde28be5d92257f8e314fd" }
+pf-bitstream = { git = "https://git.unom.io/unom/punktfunk", rev = "9a519df7262c1d106cfde28be5d92257f8e314fd" }
+pf-console-ui = { git = "https://git.unom.io/unom/punktfunk", rev = "9a519df7262c1d106cfde28be5d92257f8e314fd", default-features = false, features = ["gl"] }
 sdl3 = { version = "0.20", default-features = false }
 # Disable pkg-config: buildroot mangles the SDL prefix outside its sysroot.
 # build.rs supplies SDL3_PREFIX for direct linking.
@@ -77,7 +77,7 @@ miniz_oxide = "0.8"
 
 # A stand-in for the hot-patcher `dioxus-core` depends on: no `dlopen`, `mmap` or `wasm-bindgen`.
 [patch.crates-io]
-subsecond = { git = "https://git.unom.io/unom/punktfunk", rev = "575eea1fca86d717fa5f6efeedf6e28c48f842cd" }
+subsecond = { git = "https://git.unom.io/unom/punktfunk", rev = "9a519df7262c1d106cfde28be5d92257f8e314fd" }
 
 [profile.release]
 # Fat LTO inlines core hot paths; cargo's defaults are thin-local LTO and 16 CGUs.
