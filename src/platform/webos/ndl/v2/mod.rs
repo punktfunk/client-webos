@@ -6,7 +6,7 @@
 //! [`plane`] holds the audio pace reference.
 
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -17,6 +17,7 @@ use crate::core::media::{AudioPlane, FeedFlags, MediaClock, VideoSink, VideoSink
 
 use super::{arm_load, ffi, lock_ffi, mark_frame_fed_logged, NdlCodec, LOAD_COMPLETED};
 
+pub(crate) mod backlog;
 mod load;
 mod plane;
 
@@ -132,6 +133,8 @@ pub struct NdlVideo {
     applied_hdr: Mutex<Option<ffi::HdrInfo>>,
     /// AV1 holds each frame to its stamp (HEVC ignores it).
     codec: NdlCodec,
+    /// HEVC only: AV1 holds frames to their stamps.
+    backlog: Mutex<Option<backlog::BacklogWatch>>,
 }
 
 impl NdlVideo {
@@ -234,7 +237,11 @@ impl VideoSink for NdlSink {
 
     fn feed(&self, au: &[u8], pts_ns: u64, _flags: FeedFlags) -> Result<()> {
         super::refuse_missed(self.0.codec, au)?;
-        self.0.play(au, pts_ns)
+        self.0.play(au, pts_ns)?;
+        if let Some(watch) = self.0.backlog.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            watch.note_fed(Instant::now(), au.len(), crate::platform::webos::device::heap_in_use);
+        }
+        Ok(())
     }
 
     fn flush(&self) -> Result<()> {

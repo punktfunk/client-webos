@@ -427,6 +427,14 @@ pub fn process_cpu_mem() -> Option<(u64, u64)> {
     Some((utime + stime, rss_pages * page_size))
 }
 
+/// Heap bytes this process has allocated and not freed. `mallinfo` counts in 32 bits, which the
+/// whole address space fits on this 32-bit build.
+pub fn heap_in_use() -> u64 {
+    // SAFETY: takes no arguments and returns its counts by value.
+    let info = unsafe { libc::mallinfo() };
+    u64::from(info.uordblks as u32) + u64::from(info.hblkhd as u32)
+}
+
 /// Clock ticks per second, for converting [`process_cpu_mem`]'s ticks to seconds.
 pub fn clock_ticks_per_sec() -> u64 {
     (unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as u64).max(1) // SAFETY: no pointers

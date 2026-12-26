@@ -403,6 +403,12 @@ AV1 is v2 type 4, as in moonlight-tv and aurora-tv. HEVC presents on arrival; AV
 
 Backpressure: pump samples `render_buffer_length` every 500ms for the heartbeat only. It used to freeze on two ≥8-frame samples; smooth and stuttery sessions both read 0-1, so nothing steers on it.
 
+**4K120 HEVC on the LG G6 (`o26`, webOS 26): the decoder is short on time, not on bits** (2026-12-24, RTX 4090 host, HDR10, wired).
+
+- What it can show depends on how much of the picture is *not* skip blocks. Same game footage from NVENC P1, skipped share → fps shown: 3 % (152 Mbps) → 111, 7 % (88) → 116, 8.4 % (75) → 118, 10.7 % (63) → 120. P4 skipped 63 % and x265 at 150 Mbps 12 %, both 120. The 8 clips below 120 fps follow `t_ms = -0.45 + 1.179 × Mpx not skipped`; clips at 120 only say 8.33 ms or less. A correlation, not a look inside the chip. Several reference frames slow it separately.
+- `render_buffer_length` stays 0-1 while seconds queue up: compressed pictures wait on this process's heap, without a limit, and no NDL call reports them. `mallinfo` is the only sign (resident memory misses every backlog after the first: freed pages stay resident). `ndl::v2::backlog` reads it and the HUD says once what to lower. Its limits were set on this one TV but it runs on all v2 ones. Skipping to a keyframe was tried: P1 was 1.5 s behind again 22 s later.
+- `vdisp monitor` lines in `/var/log/legacy-log` count shown (`f`) and dropped (`d`) pictures, readable without root.
+
 SMP (Starfish Media Pipeline) for webOS 3.5-4.x built+removed (#164): never verified real hardware, C++ shim, ACB sink, Settings row for NDL v1. Those TVs get NDL v1 (H.264/SDR).
 
 ## NDL generations: v2 (webOS 5+) and v1 (3.5-4.x)
