@@ -154,7 +154,8 @@ impl Hud {
         self.passed_at = Some(now);
         if self.stats.due(now) {
             let mut snap = cx.connected.hud_snapshot();
-            snap.extras = tv_extras(cx.connected, &mut self.prev_cpu);
+            // The core's own lines come first: the link's, and its warning at the quality floor.
+            snap.extras.extend(tv_extras(cx.connected, &mut self.prev_cpu));
             // The snapshot closes the window, which puts it in the history.
             self.stats.take(snap, cx.connected.client.hud().history(), now);
         }
