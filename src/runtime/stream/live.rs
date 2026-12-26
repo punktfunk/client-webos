@@ -631,6 +631,9 @@ impl Stream {
         }
         self.hud.note_hold(cx.connected.stats().holding.load(Ordering::Relaxed));
         self.hud.note_launch(cx.connected.client.launch_outcome());
+        if crate::platform::webos::ndl::decoder_fell_behind() {
+            self.hud.note_behind(&cx.connected.client);
+        }
     }
 
     /// Pointer capture and the HID grab follow the dialog, the dial and focus. Who draws the

@@ -28,6 +28,7 @@
 mod ffi;
 pub mod v1;
 mod v2;
+pub(crate) use v2::backlog::decoder_fell_behind;
 
 use std::ffi::{c_char, c_int, c_longlong, CStr, CString};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};

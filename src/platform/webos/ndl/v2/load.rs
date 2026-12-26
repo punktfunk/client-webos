@@ -141,6 +141,7 @@ impl NdlVideo {
             pending_hdr: Mutex::new(None),
             applied_hdr: Mutex::new(None),
             codec,
+            backlog: Mutex::new((codec == NdlCodec::H265).then(|| super::backlog::BacklogWatch::new(Instant::now()))),
         })
     }
 
