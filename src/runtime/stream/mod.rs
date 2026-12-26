@@ -496,6 +496,7 @@ struct Stream {
     /// own input; a real HID mouse's clicks never reach it.
     buttons: mouse::RemoteButtons,
     relative_motion: mouse::RelativeMotion,
+    absolute_motion: mouse::AbsoluteMotion,
     /// Blue controls text input because streams have no focused text field.
     text_input: TextInputController,
     /// Rising-edge polls, seeded from live key state — see [`App::stream`].

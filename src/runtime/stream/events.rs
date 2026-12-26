@@ -239,6 +239,7 @@ impl Stream {
                     let ev = if relative {
                         mouse::move_relative_event(xrel, yrel)
                     } else {
+                        let (x, y) = self.absolute_motion.take(x, y, cx.display);
                         mouse::move_event(x, y, cx.display.0, cx.display.1)
                     };
                     cx.connected.send_input(&ev);
