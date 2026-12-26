@@ -17,6 +17,7 @@ use crate::core::media::{AudioPlane, FeedFlags, MediaClock, VideoSink, VideoSink
 
 use super::{arm_load, ffi, lock_ffi, mark_frame_fed_logged, NdlCodec, LOAD_COMPLETED};
 
+mod input;
 mod load;
 mod plane;
 
@@ -132,6 +133,8 @@ pub struct NdlVideo {
     applied_hdr: Mutex<Option<ffi::HdrInfo>>,
     /// AV1 holds each frame to its stamp (HEVC ignores it).
     codec: NdlCodec,
+    /// The player's queue ahead of the decoder: each feed waits for room in it.
+    input: input::InputQueue,
 }
 
 impl NdlVideo {
@@ -144,10 +147,12 @@ impl NdlVideo {
     /// to sync video and offloaded audio.
     pub fn play(&self, au: &[u8], pts_ns: u64) -> Result<()> {
         self.ensure_loaded()?;
+        // Ahead of the FFI lock, which the audio feed shares.
+        self.input.wait_for_room();
         let pts_ms = (pts_ns / 1_000_000) as i64;
         let first_frame = {
             let _ffi = lock_ffi();
-            let fed = self.fns.video_play(au, pts_ms);
+            let fed = self.input.feed(au.len(), || self.fns.video_play(au, pts_ms));
             // The clock is read only on a refusal: this runs under the FFI lock every frame.
             match &fed {
                 Ok(()) => self.refused.clear(),

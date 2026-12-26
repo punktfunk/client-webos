@@ -36,6 +36,9 @@ fn main() {
     println!("cargo:rustc-link-arg=-ldl");
     println!("cargo:rerun-if-changed=src/platform/webos/glibc_compat_shim.c");
 
+    // LG's player binds its `gst_app_src_push_buffer` to the binary's — see `ndl::v2::input`.
+    println!("cargo:rustc-link-arg-bin=punktfunk-webos=-Wl,--export-dynamic-symbol=gst_app_src_push_buffer");
+
     // SDL3's prefix lies outside the sysroot (buildroot's pkg-config breaks on external .pc files),
     // so we emit the search path manually. sdl3-sys supplies `-lSDL3` without probing.
     let sdl3_prefix = std::env::var("SDL3_PREFIX")

@@ -141,6 +141,7 @@ impl NdlVideo {
             pending_hdr: Mutex::new(None),
             applied_hdr: Mutex::new(None),
             codec,
+            input: super::input::InputQueue::new(),
         })
     }
 
