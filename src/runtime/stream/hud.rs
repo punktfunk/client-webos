@@ -17,6 +17,8 @@ use skia_safe::utils::new_null_canvas;
 const PASS_EVERY: Duration = Duration::from_millis(16);
 /// The log tail is read again this often: reading it takes the lock every log write takes.
 const LOG_EVERY: Duration = Duration::from_millis(500);
+/// How long the core counts for one set of the stats panel's figures. Every rate is per window.
+const WINDOW: Duration = Duration::from_secs(1);
 /// How long a notice stands before it fades.
 const NOTICE_FOR: Duration = Duration::from_secs(2);
 /// How long a freeze-until-reanchor hold must last before the notice names it. An RFI recovery
@@ -26,17 +28,10 @@ const HOLD_TOAST_AFTER: Duration = Duration::from_millis(300);
 
 /// What this client says of its stream, across ticks.
 pub(super) struct Hud {
-    /// The stats panel's tier. Green cycles it, session-only.
-    tier: StatsVerbosity,
-    advanced: bool,
+    stats: Stats,
     /// Top right until the player picks a corner; the size multiplies the display's.
     corner: HudCorner,
     scale: f32,
-    /// The stats panel, laid out from the core's window once a second (and on a tier change).
-    /// `None` while its tier is off.
-    panel: Option<core_hud::Panel>,
-    snap: Option<StatsSnapshot>,
-    built_at: Option<Instant>,
     /// CPU ticks at the last snapshot, for the panel's CPU line.
     prev_cpu: Option<(u64, Instant)>,
     /// What just happened, and since when it is said.
@@ -69,13 +64,9 @@ impl Hud {
         let wish = ScreenWish::parse(&settings.host_screen);
         let start = screen_line(shared, wish.as_ref(), connected.client.role());
         let hud = Self {
-            tier: settings.stats_verbosity(),
-            advanced: settings.advanced_stats,
+            stats: Stats::new(settings.stats_verbosity(), settings.advanced_stats),
             corner: settings.hud_corner(HudCorner::TopRight),
             scale: core_hud::stats_scale(settings.stats_scale_pct),
-            panel: None,
-            snap: None,
-            built_at: None,
             prev_cpu: None,
             notice: start.map(|line| (line, Instant::now())),
             hold_since: None,
@@ -92,34 +83,19 @@ impl Hud {
     }
 
     pub(super) fn tier(&self) -> StatsVerbosity {
-        self.tier
-    }
-
-    fn shows_stats(&self) -> bool {
-        self.tier != StatsVerbosity::Off
+        self.stats.tier
     }
 
     /// The pumps skip every counter that only the stats panel reads while it is off.
     fn count(&self, connected: &session::Connected) {
-        connected.stats().set_diagnostics(self.shows_stats());
-        connected.set_hud_enabled(self.shows_stats());
+        connected.stats().set_diagnostics(self.stats.on());
+        connected.set_hud_enabled(self.stats.on());
     }
 
     /// The next stats tier (green, or the dial).
     pub(super) fn cycle_stats(&mut self, connected: &session::Connected) {
-        self.tier = self.tier.next();
+        self.stats.cycle();
         self.count(connected);
-        self.lay_panel();
-    }
-
-    /// The last window at this tier. What the green button does next is the last line of the
-    /// foot. The capsule at Compact has no foot for it.
-    fn lay_panel(&mut self) {
-        let snap = self.snap.as_ref();
-        self.panel = snap.and_then(|snap| core_hud::panel(snap, &History::default(), self.tier, self.advanced));
-        if let Some(core_hud::Panel::Grid(grid)) = &mut self.panel {
-            grid.foot.push(HudLine::new(Role::Muted, stats_hint(self.tier)));
-        }
     }
 
     /// Draw on the next pass, whatever changed.
@@ -176,18 +152,16 @@ impl Hud {
             return;
         }
         self.passed_at = Some(now);
-        // The core window closes once a second: every rate it reports is per window.
-        if self.shows_stats() && self.built_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
-            self.built_at = Some(now);
+        if self.stats.due(now) {
             let mut snap = cx.connected.hud_snapshot();
             snap.extras = tv_extras(cx.connected, &mut self.prev_cpu);
-            self.snap = Some(snap);
-            self.lay_panel();
+            // The snapshot closes the window, which puts it in the history.
+            self.stats.take(snap, cx.connected.client.hud().history(), now);
         }
         self.notice = self.notice.take().filter(|(_, since)| stands(*since, now));
         let exit = (cx.settings.exit_hint && over.says_exit()).then(|| exit_hint_text(cx.pads));
         let facts = StreamFacts {
-            stats: self.panel.as_ref(),
+            stats: self.stats.panel.as_ref(),
             stats_corner: self.corner,
             stats_scale: self.scale,
             exit: exit.as_deref(),
@@ -231,6 +205,68 @@ impl Hud {
         // Nothing else clears this window once the last of it has faded out. A frame that could not
         // draw stays owed.
         self.owed = !(self.drawn(frame) && (!blank || self.drawn(overlay::wipe(cx.gl, cx.window, cx.fonts))));
+    }
+}
+
+/// The stats panel: its tier, and the last window of figures laid out at it.
+struct Stats {
+    /// Green cycles it, session-only.
+    tier: StatsVerbosity,
+    advanced: bool,
+    /// The last window and the minute up to it.
+    last: Option<(StatsSnapshot, History)>,
+    /// `last` at `tier`. `None` while that is off.
+    panel: Option<core_hud::Panel>,
+    /// When the window that is open now began. `None`: at the start of the stream.
+    opened: Option<Instant>,
+}
+
+impl Stats {
+    fn new(tier: StatsVerbosity, advanced: bool) -> Self {
+        Self {
+            tier,
+            advanced,
+            last: None,
+            panel: None,
+            opened: None,
+        }
+    }
+
+    fn on(&self) -> bool {
+        self.tier != StatsVerbosity::Off
+    }
+
+    /// Steps to the next tier, which shows the last window. A new one now would last less than a
+    /// second and stand in the charts as if it had. Nothing counts while the panel is off, so one
+    /// that is turned on opens its window here.
+    fn cycle(&mut self) {
+        if !self.on() {
+            self.opened = Some(Instant::now());
+        }
+        self.tier = self.tier.next();
+        self.lay();
+    }
+
+    /// Whether the window that is open has lasted [`WINDOW`] at `now`.
+    fn due(&self, now: Instant) -> bool {
+        self.on() && self.opened.is_none_or(|at| now.duration_since(at) >= WINDOW)
+    }
+
+    /// Takes the window that closed at `now` and the minute up to it.
+    fn take(&mut self, snap: StatsSnapshot, minute: History, now: Instant) {
+        self.opened = Some(now);
+        self.last = Some((snap, minute));
+        self.lay();
+    }
+
+    /// Lays the last window out at the tier. What the green button does next is the last line of
+    /// the foot. The capsule at Compact has no foot for it.
+    fn lay(&mut self) {
+        let last = self.last.as_ref();
+        self.panel = last.and_then(|(snap, minute)| core_hud::panel(snap, minute, self.tier, self.advanced));
+        if let Some(core_hud::Panel::Grid(grid)) = &mut self.panel {
+            grid.foot.push(HudLine::new(Role::Muted, stats_hint(self.tier)));
+        }
     }
 }
 
@@ -422,6 +458,40 @@ mod tests {
             .map(|(_, blank)| *blank)
             .collect();
         assert_eq!(after, [true]);
+    }
+
+    /// Up a tier or turned on again, the panel shows the window it had, and the next one is due a
+    /// whole second later. Green's own line is the last of the foot, once.
+    #[test]
+    fn green_shows_the_same_window_at_the_next_tier() {
+        let snap = StatsSnapshot {
+            window_ms: 1000,
+            received: 118,
+            ..StatsSnapshot::default()
+        };
+        let mut minute = History::default();
+        minute.push(core_hud::Sample::default());
+        let mut stats = Stats::new(StatsVerbosity::Compact, true);
+        let start = Instant::now();
+        assert!(stats.due(start) && stats.panel.is_none());
+        stats.take(snap.clone(), minute.clone(), start);
+        for _ in 0..8 {
+            let mut core = core_hud::panel(&snap, &minute, stats.tier, true);
+            if let Some(core_hud::Panel::Grid(grid)) = &mut core {
+                grid.foot.push(HudLine::new(Role::Muted, stats_hint(stats.tier)));
+            }
+            assert_eq!(stats.panel, core, "{:?}", stats.tier);
+            assert_eq!(stats.panel.is_some(), stats.on());
+            stats.cycle();
+        }
+        stats.opened = Some(start);
+        assert!(!stats.due(start + WINDOW / 2) && stats.due(start + WINDOW));
+        while stats.on() {
+            stats.cycle();
+        }
+        assert!(!stats.due(start + WINDOW), "off");
+        stats.cycle();
+        assert!(!stats.due(Instant::now()), "turned on");
     }
 
     /// A shared screen takes the one slot; a lost wish is said; an honoured one or an older host is not.
