@@ -20,6 +20,7 @@ use super::{arm_load, ffi, lock_ffi, mark_frame_fed_logged, NdlCodec, LOAD_COMPL
 mod input;
 mod load;
 mod plane;
+mod shape;
 
 #[cfg(test)]
 pub use plane::OPUS_51_SILENCE;
@@ -135,6 +136,8 @@ pub struct NdlVideo {
     codec: NdlCodec,
     /// The player's queue ahead of the decoder: each feed waits for room in it.
     input: input::InputQueue,
+    /// The picture as [`shape`] hands it to the player. Taken under the FFI lock.
+    shaped: Mutex<Vec<u8>>,
 }
 
 impl NdlVideo {
@@ -152,6 +155,8 @@ impl NdlVideo {
         let pts_ms = (pts_ns / 1_000_000) as i64;
         let first_frame = {
             let _ffi = lock_ffi();
+            let mut shaped = self.shaped.lock().unwrap();
+            let au = shape::shape(self.codec, au, &mut shaped);
             let fed = self.input.feed(au.len(), || self.fns.video_play(au, pts_ms));
             // The clock is read only on a refusal: this runs under the FFI lock every frame.
             match &fed {
