@@ -8,7 +8,7 @@
 
 use super::*;
 use pf_console_ui::Painted;
-use punktfunk_core::hud::{self as core_hud, Extra, HudCorner, HudLine, Role, StatsSnapshot, StatsVerbosity};
+use punktfunk_core::hud::{self as core_hud, Extra, History, HudCorner, HudLine, Role, StatsSnapshot, StatsVerbosity};
 use punktfunk_core::quic::v2::hello::{RoleEcho, ScreenEcho, ScreenWish};
 use punktfunk_core::quic::LaunchOutcome;
 use skia_safe::utils::new_null_canvas;
@@ -32,9 +32,9 @@ pub(super) struct Hud {
     /// Top right until the player picks a corner; the size multiplies the display's.
     corner: HudCorner,
     scale: f32,
-    /// The stats panel's lines, rebuilt from the core's window once a second (and on a tier
-    /// change).
-    lines: Vec<HudLine>,
+    /// The stats panel, laid out from the core's window once a second (and on a tier change).
+    /// `None` while its tier is off.
+    panel: Option<core_hud::Panel>,
     snap: Option<StatsSnapshot>,
     built_at: Option<Instant>,
     /// CPU ticks at the last snapshot, for the panel's CPU line.
@@ -73,7 +73,7 @@ impl Hud {
             advanced: settings.advanced_stats,
             corner: settings.hud_corner(HudCorner::TopRight),
             scale: core_hud::stats_scale(settings.stats_scale_pct),
-            lines: Vec::new(),
+            panel: None,
             snap: None,
             built_at: None,
             prev_cpu: None,
@@ -109,14 +109,16 @@ impl Hud {
     pub(super) fn cycle_stats(&mut self, connected: &session::Connected) {
         self.tier = self.tier.next();
         self.count(connected);
-        self.lay_lines();
+        self.lay_panel();
     }
 
-    /// The last window's lines at this tier, and what the green button does next.
-    fn lay_lines(&mut self) {
-        if let Some(snap) = &self.snap {
-            self.lines = core_hud::format(snap, self.tier, self.advanced);
-            self.lines.push(HudLine::new(Role::Muted, stats_hint(self.tier)));
+    /// The last window at this tier. What the green button does next is the last line of the
+    /// foot. The capsule at Compact has no foot for it.
+    fn lay_panel(&mut self) {
+        let snap = self.snap.as_ref();
+        self.panel = snap.and_then(|snap| core_hud::panel(snap, &History::default(), self.tier, self.advanced));
+        if let Some(core_hud::Panel::Grid(grid)) = &mut self.panel {
+            grid.foot.push(HudLine::new(Role::Muted, stats_hint(self.tier)));
         }
     }
 
@@ -180,12 +182,12 @@ impl Hud {
             let mut snap = cx.connected.hud_snapshot();
             snap.extras = tv_extras(cx.connected, &mut self.prev_cpu);
             self.snap = Some(snap);
-            self.lay_lines();
+            self.lay_panel();
         }
         self.notice = self.notice.take().filter(|(_, since)| stands(*since, now));
         let exit = (cx.settings.exit_hint && over.says_exit()).then(|| exit_hint_text(cx.pads));
         let facts = StreamFacts {
-            stats: self.shows_stats().then_some(&self.lines[..]),
+            stats: self.panel.as_ref(),
             stats_corner: self.corner,
             stats_scale: self.scale,
             exit: exit.as_deref(),
