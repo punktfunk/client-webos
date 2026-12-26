@@ -21,6 +21,8 @@ const LOG_EVERY: Duration = Duration::from_millis(500);
 const WINDOW: Duration = Duration::from_secs(1);
 /// How long a notice stands before it fades.
 const NOTICE_FOR: Duration = Duration::from_secs(2);
+/// The same for a notice that asks the player to change a setting: two sentences to read.
+const ADVICE_FOR: Duration = Duration::from_secs(10);
 /// How long a freeze-until-reanchor hold must last before the notice names it. An RFI recovery
 /// lifts a hold within a round trip and the startup capacity probe's own loss clears at the
 /// burst's end; a notice for those flashed on every blip and said nothing the picture did not.
@@ -34,7 +36,7 @@ pub(super) struct Hud {
     scale: f32,
     /// CPU ticks at the last snapshot, for the panel's CPU line.
     prev_cpu: Option<(u64, Instant)>,
-    /// What just happened, and since when it is said.
+    /// What just happened, and until when it is said.
     notice: Option<(String, Instant)>,
     /// When the current freeze-until-reanchor hold began (`stats.holding`, see `session::pump`),
     /// and whether it has been announced — see [`HOLD_TOAST_AFTER`].
@@ -42,6 +44,8 @@ pub(super) struct Hud {
     hold_toasted: bool,
     /// The host's last launch verdict the notice read ([`launch_line`]).
     launch_told: Option<LaunchOutcome>,
+    /// [`Hud::note_pin`] has spoken.
+    pin_told: bool,
     /// The canvas does not hold the last pass: the dialog had it, a frame could not draw, or the
     /// log tail came or went. The next pass draws, whatever changed.
     owed: bool,
@@ -68,10 +72,11 @@ impl Hud {
             corner: settings.hud_corner(HudCorner::TopRight),
             scale: core_hud::stats_scale(settings.stats_scale_pct),
             prev_cpu: None,
-            notice: start.map(|line| (line, Instant::now())),
+            notice: start.map(|line| (line, Instant::now() + NOTICE_FOR)),
             hold_since: None,
             hold_toasted: false,
             launch_told: None,
+            pin_told: false,
             owed,
             passed_at: None,
             logged_at: None,
@@ -129,9 +134,19 @@ impl Hud {
         }
     }
 
+    /// Core shed its queue again and again under a fixed bitrate (`unsustainable_pin_kbps`): the
+    /// decoder takes less than the stream brings. Said once per stream.
+    pub(super) fn note_pin(&mut self, pin_kbps: u32) {
+        if pin_kbps != 0 && !std::mem::replace(&mut self.pin_told, true) {
+            let line = pf_l10n::client::notice_pin_unsustainable(pin_kbps / 1000);
+            tracing::warn!("stream: fixed bitrate notice: {line}");
+            self.notice = Some((line, Instant::now() + ADVICE_FOR));
+        }
+    }
+
     /// One notice at a time, each up for [`NOTICE_FOR`].
     fn say(&mut self, line: String) {
-        self.notice = Some((line, Instant::now()));
+        self.notice = Some((line, Instant::now() + NOTICE_FOR));
     }
 
     /// Whether a frame drew — see `overlay::drawn`.
@@ -159,7 +174,7 @@ impl Hud {
             // The snapshot closes the window, which puts it in the history.
             self.stats.take(snap, cx.connected.client.hud().history(), now);
         }
-        self.notice = self.notice.take().filter(|(_, since)| stands(*since, now));
+        self.notice = self.notice.take().filter(|(_, until)| now < *until);
         let exit = (cx.settings.exit_hint && over.says_exit()).then(|| exit_hint_text(cx.pads));
         let facts = StreamFacts {
             stats: self.stats.panel.as_ref(),
@@ -269,11 +284,6 @@ impl Stats {
             grid.foot.push(HudLine::new(Role::Muted, stats_hint(self.tier)));
         }
     }
-}
-
-/// Whether a notice said `since` still stands at `now`. Without it `StreamUi` fades it out.
-fn stands(since: Instant, now: Instant) -> bool {
-    now.saturating_duration_since(since) < NOTICE_FOR
 }
 
 /// Whether a frame of `StreamUi` drew nothing. A part that fades out still draws.
@@ -419,7 +429,7 @@ mod tests {
             let at = PASS_EVERY * pass;
             let now = start + at;
             let facts = StreamFacts {
-                notice: stands(start, now).then_some("Reconnecting"),
+                notice: (now < start + NOTICE_FOR).then_some("Reconnecting"),
                 ..overlay::facts((1280, 720), now)
             };
             let moved = over.set(&facts, None, &look, &fonts);

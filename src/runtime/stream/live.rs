@@ -631,6 +631,7 @@ impl Stream {
         }
         self.hud.note_hold(cx.connected.stats().holding.load(Ordering::Relaxed));
         self.hud.note_launch(cx.connected.client.launch_outcome());
+        self.hud.note_pin(cx.connected.client.unsustainable_pin_kbps());
     }
 
     /// Pointer capture and the HID grab follow the dialog, the dial and focus. Who draws the
