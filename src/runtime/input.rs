@@ -8,10 +8,18 @@ use super::*;
 static WINDOW_FOCUSED: AtomicBool = AtomicBool::new(true);
 
 /// Every loop that drains SDL events passes each one through here. The menu swallows focus
-/// edges, and a stream started under the launcher must know it is not in front.
+/// edges, and a stream started under the launcher must know it is not in front. The same goes
+/// for the window leaving the screen, which NDL needs known.
 pub(super) fn note_focus(event: &sdl3::event::Event) {
     use sdl3::event::{Event, WindowEvent};
     let focused = match event {
+        Event::Window {
+            win_event: edge @ (WindowEvent::Minimized | WindowEvent::Restored),
+            ..
+        } => {
+            crate::platform::webos::ndl::set_background(*edge == WindowEvent::Minimized);
+            return;
+        }
         Event::Window {
             win_event: WindowEvent::FocusGained,
             ..

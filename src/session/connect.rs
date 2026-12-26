@@ -122,28 +122,18 @@ impl Connected {
     /// Reloads on a frame in a new format or picture size, and asks the host for another codec
     /// when the decoder dies. `false` once the decoder is gone with nothing left to ask for.
     pub fn tend_media(&self) -> bool {
+        // A load now would take the decoder from the app on screen.
+        if crate::platform::webos::ndl::in_background() {
+            return true;
+        }
         let mut media = self.media.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(reformat) = media.pipeline.as_ref().map(MediaPipeline::take_reformat) else {
             return false;
         };
         if let Some(first) = reformat {
             tracing::info!(format = ?first.new_format, "the stream's format or size changed — reloading NDL");
-            let old = media.pipeline.take().expect("the pipeline was just read");
-            match old.rebuild(first, &media.params, &self.client, &self.stats) {
-                Ok((pipeline, route)) => {
-                    // ponytail: a plane that stops proving itself leaves offload audio silent
-                    // until the next connect; the SDL route is picked once, at the stream start.
-                    if route != self.audio_route {
-                        tracing::warn!(?route, "NDL reload: the audio plane did not come back");
-                    }
-                    media.pipeline = Some(pipeline);
-                    media.asked = None;
-                    self.stats.decoder_dead.store(false, Ordering::Relaxed);
-                }
-                Err(e) => {
-                    tracing::error!("NDL reload: {e:#}");
-                    return false;
-                }
+            if !self.reload(&mut media, Some(first)) {
+                return false;
             }
         }
         if !self.stats.decoder_dead.load(Ordering::Relaxed) {
@@ -161,6 +151,53 @@ impl Connected {
         tracing::warn!("NDL failed on codec 0x{codec:02x} — asking the host for another");
         media.asked = Some(Instant::now());
         true
+    }
+
+    /// The app returned from the background. NDL decoded nothing meanwhile, so the picture needs a
+    /// keyframe, and a new load first if the TV gave the decoder to another app.
+    pub fn back_in_front(&self) {
+        let mut media = self.media.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(pipeline) = media.pipeline.as_ref() else {
+            return;
+        };
+        if pipeline.lost() {
+            tracing::info!("the TV took the decoder while the app was in the background — reloading NDL");
+            let first = pipeline.take_reformat();
+            if !self.reload(&mut media, first) {
+                return;
+            }
+        } else {
+            crate::platform::webos::ndl::note_missed();
+        }
+        // An idle host sends no frame the stage could ask on.
+        if let Err(e) = self.client.request_keyframe() {
+            tracing::warn!("request_keyframe: {e:#}");
+        }
+    }
+
+    /// Replaces the load, from `first` on (see [`MediaPipeline::rebuild`]). `false` leaves the
+    /// session without one.
+    fn reload(&self, media: &mut Media, first: Option<punktfunk_core::session::Frame>) -> bool {
+        let Some(old) = media.pipeline.take() else {
+            return false;
+        };
+        match old.rebuild(first, &media.params, &self.client, &self.stats) {
+            Ok((pipeline, route)) => {
+                // ponytail: a plane that stops proving itself leaves offload audio silent
+                // until the next connect; the SDL route is picked once, at the stream start.
+                if route != self.audio_route {
+                    tracing::warn!(?route, "NDL reload: the audio plane did not come back");
+                }
+                media.pipeline = Some(pipeline);
+                media.asked = None;
+                self.stats.decoder_dead.store(false, Ordering::Relaxed);
+                true
+            }
+            Err(e) => {
+                tracing::error!("NDL reload: {e:#}");
+                false
+            }
+        }
     }
 
     /// [`Self::shutdown`], then the NDL unload unless a thread is wedged inside it.

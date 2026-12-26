@@ -77,7 +77,7 @@ impl NdlVideo {
             // (failed load may hold decoder resources); snapshot precedes attempt, so settle
             // can't wait out an already-spent UNLOADCOMPLETED.
             let unloads_before = super::super::unload_count();
-            match Self::try_load(fns, video, Some(budget), plane_channels) {
+            match Self::try_load(fns, codec, video, Some(budget), plane_channels) {
                 Ok(loaded) => return Ok(loaded),
                 // WARN: video-only load streams unpaced (#188), every symptom misattributed.
                 Err(e) => tracing::warn!(
@@ -88,7 +88,7 @@ impl NdlVideo {
             // Rejected load's callbacks indistinguishable from retry's; let them land first.
             settle_before_retry(unloads_before);
         }
-        Self::try_load(fns, video, None, plane_channels)
+        Self::try_load(fns, codec, video, None, plane_channels)
     }
 
     /// One `NDL_DirectMediaLoad` attempt, given its budget to report `LOADCOMPLETED` — priming
@@ -98,6 +98,7 @@ impl NdlVideo {
     /// state for one, not a failure (see [`Self::load`]).
     fn try_load(
         fns: &'static ffi::V2,
+        codec: NdlCodec,
         video: ffi::VideoInfo,
         audio: Option<Duration>,
         plane_channels: u8,
@@ -139,7 +140,7 @@ impl NdlVideo {
             plane_channels,
             pending_hdr: Mutex::new(None),
             applied_hdr: Mutex::new(None),
-            av1: video.kind == NdlCodec::Av1.ndl_type(),
+            codec,
         })
     }
 

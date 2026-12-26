@@ -15,7 +15,7 @@ use punktfunk_core::reanchor::DecoderClass;
 
 use crate::core::media::{AudioPlane, FeedFlags, MediaClock, VideoSink, VideoSinkCaps};
 
-use super::{arm_load, ffi, lock_ffi, mark_frame_fed_logged, LOAD_COMPLETED};
+use super::{arm_load, ffi, lock_ffi, mark_frame_fed_logged, NdlCodec, LOAD_COMPLETED};
 
 mod load;
 mod plane;
@@ -65,6 +65,11 @@ impl RefusalStreak {
             .first
             .compare_exchange(0, now_ns, Ordering::Relaxed, Ordering::Relaxed);
         self.last.store(now_ns, Ordering::Relaxed);
+    }
+
+    /// NDL refused the latest frame it was handed.
+    fn running(&self) -> bool {
+        self.first.load(Ordering::Relaxed) != 0
     }
 
     /// How long every attempted feed has failed for; zero while any is landing.
@@ -125,8 +130,8 @@ pub struct NdlVideo {
     /// on CX, drops 1440p120 out of high-rate, blacks the stream. (Latent until metadata
     /// deferred; repeats used to hit non-ingesting pipeline.)
     applied_hdr: Mutex<Option<ffi::HdrInfo>>,
-    /// Loaded as `NDL_VIDEO_TYPE_AV1`, which holds each frame to its stamp (HEVC ignores it).
-    av1: bool,
+    /// AV1 holds each frame to its stamp (HEVC ignores it).
+    codec: NdlCodec,
 }
 
 impl NdlVideo {
@@ -146,7 +151,10 @@ impl NdlVideo {
             // The clock is read only on a refusal: this runs under the FFI lock every frame.
             match &fed {
                 Ok(()) => self.refused.clear(),
-                Err(_) => self.refused.refused(self.elapsed_ns()),
+                Err(_) => {
+                    self.refused.refused(self.elapsed_ns());
+                    super::note_refused();
+                }
             }
             fed?;
             mark_frame_fed_logged("NDL", self.load_instant)
@@ -175,7 +183,9 @@ impl NdlVideo {
         // feed-anyway latch does not make it safe. Sink's loss path flushes before play, so the
         // guard lives here. A video-only load has a buffer once its feed is unblocked.
         let ready = LOAD_COMPLETED.fired() || (!self.audio && self.feed_unblocked.load(Ordering::Relaxed));
-        if !ready {
+        // The stage flushes after `refuse_missed` too, where NDL refused nothing and a flush would
+        // only cost the audio plane.
+        if !ready || !self.refused.running() {
             return Ok(());
         }
         let _ffi = lock_ffi();
@@ -215,7 +225,7 @@ impl VideoSink for NdlSink {
             partial_au: false,
             flush: true,
             intra_only: false,
-            holds_pts: self.0.av1,
+            holds_pts: self.0.codec == NdlCodec::Av1,
             plane_paced: true,
             decoder_class: DecoderClass::Strict,
             wave_heals: false,
@@ -223,6 +233,7 @@ impl VideoSink for NdlSink {
     }
 
     fn feed(&self, au: &[u8], pts_ns: u64, _flags: FeedFlags) -> Result<()> {
+        super::refuse_missed(self.0.codec, au)?;
         self.0.play(au, pts_ns)
     }
 
@@ -255,7 +266,13 @@ impl VideoSink for NdlSink {
     /// The named fatal state, or a pipeline that has taken nothing for [`DEAD_AFTER_REFUSED`]:
     /// a reclaimed plane can refuse every frame without ever reporting a state anyone can name,
     /// and the session must end rather than sit on a picture that cannot come back.
+    ///
+    /// Never in the background, where the TV hands the decoder to the app on screen: the return
+    /// reloads it (`Connected::back_in_front`).
     fn is_dead(&self) -> bool {
+        if super::in_background() {
+            return false;
+        }
         let refused = self.0.refused.span();
         if refused > DEAD_AFTER_REFUSED {
             tracing::error!("NDL refused every frame for {refused:?} — the pipeline is gone");
@@ -288,7 +305,9 @@ mod refusal_tests {
         );
         streak.refused(12 * S);
         assert!(streak.span() > DEAD_AFTER_REFUSED);
+        assert!(streak.running());
         streak.clear();
+        assert!(!streak.running());
         assert_eq!(streak.span(), Duration::ZERO, "one accepted frame clears it");
         streak.refused(31 * S);
         assert!(streak.span() < DEAD_AFTER_REFUSED, "a fresh streak starts over");
