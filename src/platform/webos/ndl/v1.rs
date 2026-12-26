@@ -135,9 +135,10 @@ impl VideoSink for NdlV1Video {
     /// No PTS: v1 presents frames as they are fed (see the module docs), so the caller's
     /// timestamp has nowhere to go.
     fn feed(&self, au: &[u8], _pts_ns: u64, _flags: FeedFlags) -> Result<()> {
+        super::refuse_missed(NdlCodec::H264, au)?;
         let frame = self.frames_fed.fetch_add(1, Ordering::Relaxed);
         let _ffi = lock_ffi();
-        self.fns.video_play(au, frame)?;
+        self.fns.video_play(au, frame).inspect_err(|_| super::note_refused())?;
         // Don't rely on on_frame alone; callback loss would block menu until reveal timeout.
         mark_frame_fed_logged("NDL v1", self.open_instant);
         Ok(())

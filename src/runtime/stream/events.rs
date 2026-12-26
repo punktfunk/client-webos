@@ -88,6 +88,11 @@ impl Stream {
                     }
                 }
             }
+            // Another app was on screen. A reload that fails ends the stream in `ended`.
+            Event::Window {
+                win_event: sdl3::event::WindowEvent::Restored,
+                ..
+            } => cx.connected.back_in_front(),
             Event::GamepadAdded { which, .. } => {
                 // Under `Automatic` the handshake settled the pad kind from whatever was
                 // attached at connect time — usually nothing — so a pad arriving now has

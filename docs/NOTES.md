@@ -269,7 +269,8 @@ What matters:
 - ⚠ **Use `frame.pts_ns`, never the paced value**, wherever a host-clock comparison is made. Both
   are in scope at the submit site with near-identical names; the paced one has been mapped into
   NDL's player clock by `session::timeline::Pacing`.
-- ⚠ **NDL fails load asynchronously, never recovers.** CX: state `0x12` `errorCode 600`, then all `Play` returns -1, clock plane `AudioPlay` fails (pacer thread exits), NDL reports `UNLOADCOMPLETED`. No in-session reload; re-anchor does nothing. Client spun on failed feeds, frozen, QUIC healthy. `ndl::fatal()` latches, `VideoSink::is_dead` carries up, stream loop ends session. 600 provocation unknown.
+- ⚠ **NDL fails load asynchronously, never recovers.** CX: state `0x12` `errorCode 600`, then all `Play` returns -1, clock plane `AudioPlay` fails (pacer thread exits), NDL reports `UNLOADCOMPLETED`. Re-anchor does nothing. Client spun on failed feeds, frozen, QUIC healthy. `ndl::fatal()` latches, `VideoSink::is_dead` carries up, stream loop asks the host for another codec, then ends session. 600 is `SMP_RM_RELATED_ERROR` in LG's Chromium (`starfish_media_pipeline_error.h`): "resource is released by policy action", another app got the decoder.
+- ⚠ **Leaving the app costs it the decoder** (G5, webOS 11.2). SDL sends `Minimized` as Home or another app comes up; 1.6-4.4 s later NDL reports 600 and unloads. A load in the background blocks for 40 s, then fails with `errorCode 601` "Fail to acquire SUB_SCALER resource". Until it unloads, NDL drops every fed frame and answers success (`DMPlayer::VideoFeed` in `libNDL_directmedia_impl.so`), so a quick return finds a live load without its references. `Connected::back_in_front` answers `Restored`: a live load waits for a keyframe (about 40 ms), a lost one is reloaded (about 0.6 s). Nothing loads or gets a verdict in the background.
 
 ## NDL's audio plane: why every load has one
 

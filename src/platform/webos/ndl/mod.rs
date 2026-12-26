@@ -63,6 +63,24 @@ impl NdlCodec {
         }
     }
 
+    /// `au` is a picture a decoder that holds nothing can start on.
+    fn is_keyframe(self, au: &[u8]) -> bool {
+        // The host opens an AV1 unit with a sequence header on key frames only.
+        if self == Self::Av1 {
+            return pf_bitstream::av1::sequence_info(au).is_some();
+        }
+        let mut heads = au.windows(4).filter(|w| w[..3] == [0, 0, 1]).map(|w| w[3]);
+        // The first slice decides; parameter sets and SEI come before it.
+        heads
+            .find_map(|head| match self {
+                Self::H264 => Some(head & 0x1f).filter(|t| (1..=5).contains(t)).map(|t| t == 5),
+                _ => Some(head >> 1 & 0x3f)
+                    .filter(|t| *t < 32)
+                    .map(|t| (16..=23).contains(&t)),
+            })
+            .unwrap_or(false)
+    }
+
     /// NDL takes HDR mastering metadata for this codec (`CodecPref::allows_ten_bit` on the wire).
     pub fn carries_hdr(self) -> bool {
         self != Self::H264
@@ -170,9 +188,9 @@ static PLAYING: EventSeq = EventSeq::new();
 /// probe) would otherwise show as seconds of black.
 static FRAME_FED: EventSeq = EventSeq::new();
 /// Set by [`STATE_ERROR`] — in the field, `0x12` with `errorCode 600`, which NDL follows by failing
-/// every `play` until the pipeline unloads itself. Latched rather than pulsed: the load is gone,
-/// and there is no later callback that takes it back. Cleared only by [`arm_load`], which is to
-/// say by a NEW load.
+/// every `play` until the pipeline unloads itself — or by [`note_refused`]. Latched rather than
+/// pulsed: the load is gone, and there is no later callback that takes it back. Cleared only by
+/// [`arm_load`], which is to say by a NEW load.
 static FATAL: EventSeq = EventSeq::new();
 /// When the armed load's first frame was accepted — [`FRAME_FED`]'s clock, for the holds that
 /// are measured from the picture rather than from the load.
@@ -235,6 +253,45 @@ fn arm_load() {
 /// a new load.
 pub fn fatal() -> bool {
     FATAL.fired()
+}
+
+/// The app's window is minimized: another app is on screen. NDL hears of the same edge, and until
+/// the app returns it drops every frame it is fed and answers success.
+static IN_BACKGROUND: AtomicBool = AtomicBool::new(false);
+/// The decoder lacks pictures the host counts as decoded: the ones NDL dropped in the background,
+/// or the ones from before a reload. The next feed takes it — see [`refuse_missed`].
+static MISSED: AtomicBool = AtomicBool::new(false);
+
+pub fn set_background(away: bool) {
+    if IN_BACKGROUND.swap(away, Ordering::SeqCst) != away {
+        tracing::info!("app {}", if away { "in the background" } else { "back in front" });
+    }
+}
+
+pub fn in_background() -> bool {
+    IN_BACKGROUND.load(Ordering::SeqCst)
+}
+
+/// NDL refused a frame. In the background that is the TV giving the decoder to the app on screen,
+/// which NDL can do without reporting a state: the load is gone, as after [`STATE_ERROR`].
+pub(crate) fn note_refused() {
+    if in_background() && FATAL.bump_first() {
+        tracing::warn!("NDL refused a frame in the background — the TV took the decoder");
+    }
+}
+
+pub(crate) fn note_missed() {
+    MISSED.store(true, Ordering::SeqCst);
+}
+
+/// Refuses the first frame after [`note_missed`] unless it is a keyframe. The stage answers a
+/// refusal by withholding the stream until one, which is what a decoder without its references
+/// needs.
+pub(crate) fn refuse_missed(codec: NdlCodec, au: &[u8]) -> Result<()> {
+    if MISSED.swap(false, Ordering::SeqCst) && !codec.is_keyframe(au) {
+        bail!("the decoder missed the frames before this one");
+    }
+    Ok(())
 }
 
 /// Diagnostics only — see [`PLAYING`].
@@ -546,6 +603,8 @@ pub fn app_id() -> String {
 /// Process-wide NDL teardown, after every decode session has dropped. Session exits reach it
 /// through [`defer_teardown`]; a mid-stream reload calls it between its unload and its next load.
 pub fn quit() {
+    // What the closed decoder missed says nothing about the next one.
+    MISSED.store(false, Ordering::SeqCst);
     if !INIT_DONE.swap(false, Ordering::SeqCst) {
         return;
     }

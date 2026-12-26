@@ -139,11 +139,18 @@ impl MediaPipeline {
         self.reformat.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 
+    /// NDL no longer holds this load: it reported a fatal state, or the TV unloaded it for another
+    /// app.
+    pub fn lost(&self) -> bool {
+        crate::platform::webos::ndl::fatal() || crate::platform::webos::ndl::unload_count() != self.unloads_at_load
+    }
+
     /// A load decodes one format at one size: this one unloads and settles, NDL quits, and a load
-    /// for what `first` opens takes over from that frame. The session, and the SDL audio, stay up.
+    /// for what `first` opens takes over from that frame. Without one it is the same format again,
+    /// and the new decoder waits for a keyframe. The session, and the SDL audio, stay up.
     pub(super) fn rebuild(
         self,
-        first: Frame,
+        first: Option<Frame>,
         params: &MediaParams,
         client: &Arc<NativeClient>,
         stats: &Arc<StreamStats>,
@@ -153,7 +160,10 @@ impl MediaPipeline {
         crate::platform::webos::ndl::settle_before_retry(unloads);
         // As on a reconnect: a warm NDL breaks the next load, and the plane can keep its last picture.
         crate::platform::webos::ndl::quit();
-        Self::build(params, client, stats, Some(first))
+        if first.is_none() {
+            crate::platform::webos::ndl::note_missed();
+        }
+        Self::build(params, client, stats, first)
     }
 
     /// Wait the threads out, bounded. `false` means one is still running — it may still be inside
@@ -364,6 +374,64 @@ fn spawn_plane_threads(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::media::{FeedFlags, VideoSinkCaps};
+    use crate::platform::webos::ndl::{note_missed, refuse_missed};
+    use crate::session::stage::{SinkResult, WireFrame};
+
+    /// NDL as the return from the background finds it: it takes what it is fed, but lacks what
+    /// came before.
+    struct Decoder;
+
+    impl VideoSink for Decoder {
+        fn name(&self) -> &'static str {
+            "decoder"
+        }
+        fn caps(&self) -> VideoSinkCaps {
+            VideoSinkCaps::FEED_ONLY
+        }
+        fn feed(&self, au: &[u8], _pts_ns: u64, _flags: FeedFlags) -> Result<()> {
+            refuse_missed(NdlCodec::H265, au)
+        }
+    }
+
+    /// Frames after a missed stretch name pictures the decoder never saw: none reaches it before
+    /// the keyframe the stage asks for.
+    #[test]
+    fn a_missed_stretch_waits_for_a_keyframe() {
+        const P: u32 = 0;
+        const IDR: u32 = punktfunk_core::packet::FLAG_SOF as u32;
+        const SHOWN: SinkResult = SinkResult::Presented { decode_us: None };
+
+        let cfg = SinkConfig {
+            mode: punktfunk_core::config::Mode::default(),
+            present_priority: pf_client_core::trust::PresentPriority::Latency,
+            report_decode_latency: false,
+        };
+        let mut stage = VideoStage::new(Box::new(Decoder), Arc::default(), &cfg);
+        let mut submit = |index, flags| {
+            // A VPS and a slice: IDR_W_RADL or TRAIL_R.
+            let slice = if flags == IDR { 19 << 1 } else { 1 << 1 };
+            stage.submit(&WireFrame {
+                data: &[0, 0, 0, 1, 32 << 1, 1, 0, 0, 1, slice, 1],
+                pts_ns: u64::from(index) * 16_666_667,
+                index,
+                part: None,
+                flags,
+                gap: 0,
+                feed: FeedFlags::default(),
+            })
+        };
+        assert_eq!(submit(0, IDR), SHOWN);
+        assert_eq!(submit(1, P), SHOWN);
+        note_missed();
+        assert_eq!(submit(2, P), SinkResult::NeedKeyframe);
+        assert_eq!(submit(3, P), SinkResult::Held);
+        assert_eq!(submit(4, IDR), SHOWN);
+        assert_eq!(submit(5, P), SHOWN);
+        note_missed();
+        assert_eq!(submit(6, IDR), SHOWN, "a keyframe needs nothing the decoder missed");
+        assert_eq!(submit(7, P), SHOWN);
+    }
 
     /// A reload asks for the route the connect settled on. Software must stay software even on a
     /// proven plane: the SDL feed already drains the audio, and a second pump would split it.
