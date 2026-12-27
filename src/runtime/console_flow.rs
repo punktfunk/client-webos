@@ -112,6 +112,8 @@ pub(super) fn run(
     };
     let opened_on_a_shelf = !matches!(entry, ConsoleEntry::Home);
     let mut console = Console::new(opts, entry, &handles).context("console: shell")?;
+    let (sounds, sounds_thread) = crate::platform::webos::menu_sound::start();
+    console.play_sounds_on(sounds);
     // Every tab drawn once, unseen, so the GL driver compiles their programs now rather than
     // stalling 50–170 ms on the first visit to each. Each frame is flushed and waited out
     // behind the splash: one flush for the whole tour allocates every frame's textures at once.
@@ -540,6 +542,8 @@ pub(super) fn run(
         }
     };
 
+    // Ends the menu's sounds. The join below waits for their fade.
+    drop(console);
     cues.stop(open_pads);
     // A quit while the first frame was due: nothing will stream it.
     if let Some(launch) = reveal.take() {
@@ -552,6 +556,10 @@ pub(super) fn run(
     // Covers and glyph atlases go back before the stream takes the GPU; the context and its
     // compiled shaders stay, so coming back here is a re-upload rather than a cold start.
     console_gl.release_resources();
+    // An open device keeps its channel count, so the menu's stereo one closes before a stream's.
+    if sounds_thread.is_some_and(|thread| thread.join().is_err()) {
+        tracing::warn!("the menu's sound thread panicked");
+    }
     Ok(outcome)
 }
 

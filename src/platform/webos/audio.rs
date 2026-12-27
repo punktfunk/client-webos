@@ -44,7 +44,7 @@ use crate::session::audio::SAMPLE_RATE;
 /// core TV `SoC` buys more wakeups and more missed callbacks, not less latency (docs/NOTES.md).
 ///
 /// Set as a hint before the device opens: SDL3's `AudioSpec` carries no quantum.
-const DEVICE_BUFFER_FRAMES: u16 = 512;
+pub(super) const DEVICE_BUFFER_FRAMES: u16 = 512;
 
 /// Chunks in flight between the decode thread and the callback. 5 ms each.
 const CHUNK_QUEUE: usize = 64;
@@ -95,6 +95,11 @@ pub struct AudioPlayer {
 }
 
 impl AudioPlayer {
+    /// Asks SDL for [`DEVICE_BUFFER_FRAMES`]. Before an open, not part of it.
+    pub(super) fn ask_period() {
+        sdl3::hint::set("SDL_AUDIO_DEVICE_SAMPLE_FRAMES", &DEVICE_BUFFER_FRAMES.to_string());
+    }
+
     /// Opens the device and returns it alongside the [`SdlAudioSink`] that fills it. `channels` is
     /// host-resolved (the pipeline MUST build its decoder from this, never from its own request).
     /// `buffer_ms` is where the ring publishes its depth for the stats overlay.
@@ -106,8 +111,7 @@ impl AudioPlayer {
         channels: u8,
         buffer_ms: Arc<AtomicU32>,
     ) -> Result<(Self, SdlAudioSink)> {
-        // Before the open, not part of it: see [`DEVICE_BUFFER_FRAMES`].
-        sdl3::hint::set("SDL_AUDIO_DEVICE_SAMPLE_FRAMES", &DEVICE_BUFFER_FRAMES.to_string());
+        Self::ask_period();
         let spec = sdl3::audio::AudioSpec {
             freq: Some(SAMPLE_RATE as i32),
             channels: Some(i32::from(channels)),
