@@ -150,13 +150,9 @@ fn spawn_connect(
         .name("punktfunk-webos-connect".into())
         .spawn(move || {
             let native = crate::platform::webos::device::native_mode();
-            let mut mode = settings.stream_mode(native, StreamSurface::Output);
-            // The host's size and rate for the title, fitted to the panel.
-            if let Some(o) = &overrides {
-                let max = punktfunk_core::render_scale::max_dimension(&settings.codec);
-                mode = punktfunk_core::game_overrides::fit(mode, native, o, max);
-            }
+            let (mode, view) = settings.stream_ask(native, StreamSurface::Output, overrides.as_ref());
             tracing::info!(
+                ?view,
                 "requesting {}x{}@{}",
                 mode.width,
                 mode.height,
@@ -167,6 +163,7 @@ fn spawn_connect(
                     host,
                     port,
                     mode,
+                    view,
                     bitrate_kbps: settings.bitrate_kbps,
                     hdr_enabled: settings.hdr_enabled,
                     ten_bit_sdr: settings.ten_bit_sdr,
@@ -427,7 +424,8 @@ mod tests {
     }
 
     /// What this TV asks a host for: the panel where the document says Native (`0`) on either axis
-    /// or Match window, else the picked size as it stands. A Native rate is the panel's exact one.
+    /// or Match window, else the picked size, at the render scale, even and within the codec's
+    /// limit. A Native rate is the panel's exact one.
     #[test]
     fn a_tv_asks_for_its_panel_or_the_picked_mode() {
         const UHD: Mode = Mode::exact(3840, 2160, 60_000);
@@ -450,10 +448,10 @@ mod tests {
             ("a size over the panel", (3840, 2160, 0), false, 1.0, "auto", HD, (3840, 2160, 60_000)),
             ("picked 60 Hz", (0, 0, 60), false, 1.0, "auto", NTSC, (3840, 2160, 60_000)),
             ("picked 120 Hz", (0, 0, 120), false, 1.0, "auto", NTSC, (3840, 2160, 120_000)),
-            ("half scale", (0, 0, 0), false, 0.5, "auto", UHD, (3840, 2160, 60_000)),
-            ("scale over a size", (1920, 1080, 0), false, 2.0, "h264", UHD, (1920, 1080, 60_000)),
-            ("size past the codec limit", (5120, 2880, 0), false, 1.0, "h264", UHD, (5120, 2880, 60_000)),
-            ("odd size", (1367, 769, 0), false, 1.0, "auto", UHD, (1367, 769, 60_000)),
+            ("half scale", (0, 0, 0), false, 0.5, "auto", UHD, (1920, 1080, 60_000)),
+            ("scale over a size", (1920, 1080, 0), false, 2.0, "h264", UHD, (3840, 2160, 60_000)),
+            ("size past the codec limit", (5120, 2880, 0), false, 1.0, "h264", UHD, (4096, 2304, 60_000)),
+            ("odd size", (1367, 769, 0), false, 1.0, "auto", UHD, (1366, 768, 60_000)),
         ];
         let fresh = store::Settings::default();
         assert_eq!(

@@ -211,7 +211,7 @@ fn plane_budget(pref: AudioRoutePref) -> std::time::Duration {
 /// video pump needs to know whether to forward per-content metadata at all.
 fn load_player(client: &NativeClient, params: &MediaParams) -> Result<(Box<dyn VideoSink>, bool)> {
     let panel = params.display_hdr;
-    let resolved_mode = client.mode();
+    let resolved_mode = client.picture_mode();
     let fps = resolved_mode.refresh_hz.max(1);
     let format = client.video_format();
     let codec = NdlCodec::from_codec(format.codec)
@@ -300,7 +300,7 @@ fn spawn_video_thread(
     // Said for each load: on `false` the host answers a loss it cannot anchor with a keyframe.
     client.set_wave_heals(player.caps().wave_heals);
     let cfg = SinkConfig {
-        mode: client.mode(),
+        mode: client.picture_mode(),
         report_decode_latency: client.wants_decode_latency(),
         present_priority,
     };
