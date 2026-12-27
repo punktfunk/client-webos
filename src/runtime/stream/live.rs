@@ -194,6 +194,7 @@ impl App {
             remote_keys: RemoteKeys::default(),
             buttons: mouse::RemoteButtons::default(),
             relative_motion: mouse::RelativeMotion::default(),
+            absolute_motion: mouse::AbsoluteMotion::default(),
             text_input: TextInputController::new(self.window.subsystem().text_input()),
             // Seeded from live key state, not `false`: these are rising-edge polls, and the launch
             // itself is a keypress. A key still down when the stream loop starts (webOS's EXIT

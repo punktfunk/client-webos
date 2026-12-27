@@ -122,6 +122,31 @@ impl RelativeMotion {
     }
 }
 
+/// Lets the remote's absolute position reach the right and bottom edge. webOS stops the pointer a few
+/// pixels before them, and no API says how many, so the furthest position seen counts as the edge.
+#[derive(Default)]
+pub struct AbsoluteMotion {
+    furthest: (i32, i32),
+}
+
+impl AbsoluteMotion {
+    pub fn take(&mut self, x: i32, y: i32, (w, h): (u32, u32)) -> (i32, i32) {
+        (
+            reach_edge(x, w as i32, &mut self.furthest.0),
+            reach_edge(y, h as i32, &mut self.furthest.1),
+        )
+    }
+}
+
+/// `extent` for the furthest `v` so far, if that is in the last 2% of the axis. Any other `v` as is.
+fn reach_edge(v: i32, extent: i32, furthest: &mut i32) -> i32 {
+    if v < (*furthest).max(extent - extent / 50) {
+        return v;
+    }
+    *furthest = v;
+    extent
+}
+
 /// Absolute pointer position — `client_w`/`client_h` is this app's own coordinate
 /// space (the physical panel resolution the SDL window/mouse coordinates are in,
 /// not necessarily the negotiated stream resolution); the host normalizes against
@@ -170,5 +195,28 @@ mod relative_motion_tests {
         assert_eq!(motion.take(1.5, -2.5), (1, -2));
         assert_eq!(motion.take(-0.5, 0.5), (0, 0));
         assert_eq!(motion.take(0.0, 0.0), (0, 0));
+    }
+}
+
+#[cfg(test)]
+mod absolute_motion_tests {
+    use super::AbsoluteMotion;
+
+    #[test]
+    fn the_furthest_position_is_the_edge() {
+        for (x, y) in [(1914, 1074), (1912, 1072), (1919, 1079)] {
+            let mut motion = AbsoluteMotion::default();
+            assert_eq!(motion.take(x, y, (1920, 1080)), (1920, 1080));
+            assert_eq!(motion.take(x - 1, y - 1, (1920, 1080)), (x - 1, y - 1));
+            assert_eq!(motion.take(x, y, (1920, 1080)), (1920, 1080));
+        }
+    }
+
+    #[test]
+    fn a_position_away_from_the_edge_is_unchanged() {
+        let mut motion = AbsoluteMotion::default();
+        for y in 0..1050 {
+            assert_eq!(motion.take(y, y, (1920, 1080)), (y, y));
+        }
     }
 }
