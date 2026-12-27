@@ -322,6 +322,8 @@ Load blocks `session::connect` between handshake and first `next_frame`. Anythin
 
 ⚠ **Prime completes load.** Audio-enabled load doesn't report `LOADCOMPLETED` until plane received packet — but pumps don't spawn until `session::connect` returns. Deadlock = black picture, working sound, no error. `NdlVideo::prime_audio` feeds empty bursts through load window; CX turns "never" to `LOADCOMPLETED` in ~40ms. Prime's highest stamp seeds `last_audio_pts_ms`, first real packets floored not rewound.
 
+⚠ **Realtek sets get 10 silent packets before `LOADCOMPLETED`, no more** (#375). LG's `omxopusdec` (`libgstomx.so`, `handle_frame`) drops a packet while 11 wait undecoded and the app type is DirectMedia. webOS 9.2.4 then also calls `gst_object_unref` on that packet's freed `GstBuffer`. 10.3.2 and 11.2 keep the drop without the call. Measured on `k8lpn2` libraries with a stand-in OMX core that never decodes: 9.2.4 is clean to 11 packets, and 400 packets give 389 bad releases; 10.3.2 gives none. Field crash: 10.2.1, where an endless prime sent hundreds. Offload can still reach it when more than 55ms of real packets wait undecoded.
+
 ⚠ **Never flush before LOADCOMPLETED — kills audio permanently.** Flush before done takes audio plane out; video recovers silent. `ensure_loaded` not-loaded error, sink holds+keyframe request without flush. Nothing queued. `NDL_DirectAudioPlay` returns 0 either way — no audio-side error.
 
 ⚠ **Hold must never respond to `NotLoadedYet` alone.** Freeze-until-reanchor skipped `play()` escape call, deadlock black first frame — worst static desktop. No new IDR.
