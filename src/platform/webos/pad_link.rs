@@ -1,4 +1,5 @@
-//! Holds every Bluetooth gamepad's link out of sniff mode for the length of a stream.
+//! Holds every Bluetooth gamepad's link out of sniff mode for the length of a stream, and in the
+//! menus while a pad is in use.
 //!
 //! In sniff, the TV's Bluetooth stack delivers a pad's input reports in batches at its ~77.5 ms
 //! anchor: every press, stick and gyro change waits for the next batch, and a tap shorter than one
@@ -43,10 +44,20 @@ pub struct PadLink {
 }
 
 impl PadLink {
+    /// For a stream, which also gives two BLE pads their full report rate.
     pub fn start() -> Option<Self> {
         let stop = Arc::new(AtomicBool::new(false));
-        let flag = stop.clone();
         super::ble_link::spawn(stop.clone());
+        Self::hold(stop)
+    }
+
+    /// For the menus: [`super::ble_link`] slows a pad for seconds before it is faster.
+    pub fn awake() -> Option<Self> {
+        Self::hold(Arc::new(AtomicBool::new(false)))
+    }
+
+    fn hold(stop: Arc<AtomicBool>) -> Option<Self> {
+        let flag = stop.clone();
         match std::thread::Builder::new()
             .name("pf-pad-link".into())
             .spawn(move || run(&flag))

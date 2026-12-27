@@ -36,7 +36,7 @@ use super::gamepad::Pad;
 use super::ls2;
 use super::proc_input;
 use crate::services::feedback::{Mailbox, Pending, Received};
-use crate::session::pad_audio::{speaker_start_ready, Envelope, COIL_REPORT_FRAMES, SPEAKER_IN_SAMPLES};
+use crate::session::pad_audio::{coil_report, speaker_start_ready, Envelope, COIL_REPORT_FRAMES, SPEAKER_IN_SAMPLES};
 
 /// Counts trigger effects folded in, so a "triggers do nothing" report can be told apart from a
 /// title that never sends one. A debug aid: it must not change what is written to the pad.
@@ -58,7 +58,7 @@ const COMMON: usize = 3;
 /// buzzes, with the `SAxense` flag convention (`tag | 0x80`) and the same CRC as `0x31`.
 const COIL_REPORT_LEN: usize = 142;
 /// One coil report per 512 samples at 48 kHz — the pad's clock. 10 ms (6.7% fast) overruns it.
-const COIL_TICK: Duration = Duration::from_nanos(10_666_667);
+pub(super) const COIL_TICK: Duration = Duration::from_nanos(10_666_667);
 
 /// Bluetooth `0x36` audio report (`LinuxAudio4Dualsense5`'s layout): config, a state sub-packet
 /// carrying the same common block as `0x31`, the coil frame, then one 200-byte Opus speaker frame.
@@ -589,6 +589,62 @@ impl SpeakerLane {
             Err(e) => tracing::debug!("speaker lane: encode failed: {e}"),
         }
         out
+    }
+}
+
+/// A Bluetooth pad's coils and speaker outside a stream, one `0x36` per write.
+pub(super) struct CueLink {
+    bus: ls2::Bus,
+    address: String,
+    speaker: SpeakerLane,
+    payload: Vec<u8>,
+    seq: u8,
+    counter: u8,
+}
+
+impl CueLink {
+    /// `Err` when the hub takes no calls from this app, or the pad's address no reports.
+    pub(super) fn open(address: String) -> anyhow::Result<Self> {
+        let mut link = Self {
+            bus: ls2::Bus::open()?,
+            address,
+            speaker: SpeakerLane::new()?,
+            payload: Vec::with_capacity(AUDIO_REPORT_LEN * 4 + 64),
+            seq: 0,
+            counter: 0,
+        };
+        link.take_pad()?;
+        link.bus.drain(Duration::from_millis(100));
+        if link.bus.refused() {
+            anyhow::bail!("{}", ls2::REPLIES.take_failure().unwrap_or_default());
+        }
+        Ok(link)
+    }
+
+    /// Hands the coils over from the motors, whose rumble report mutes them, and points the pad's
+    /// sound at its speaker.
+    pub(super) fn take_pad(&mut self) -> anyhow::Result<()> {
+        self.seq = self.seq.wrapping_add(1);
+        self.send(&build_speaker_setup(self.seq))
+    }
+
+    /// The next [`SPEAKER_IN_SAMPLES`] stereo frames of both lanes, at 48 kHz.
+    pub(super) fn write(&mut self, coils: &[f32], speaker: &[f32]) -> anyhow::Result<()> {
+        let frame = self.speaker.encode(speaker);
+        self.seq = self.seq.wrapping_add(1);
+        self.counter = self.counter.wrapping_add(1);
+        let state = State::default();
+        let report = build_audio_report(self.seq, self.counter, &state, &coil_report(coils), &frame);
+        self.send(&report)
+    }
+
+    fn send(&mut self, report: &[u8]) -> anyhow::Result<()> {
+        self.bus.pump();
+        if self.bus.device_unavailable() {
+            anyhow::bail!("the pad is gone");
+        }
+        let payload = payload_for(&mut self.payload, &self.address, report)?;
+        self.bus.call(SEND_DATA_URI, payload, ls2::Call::SendReport)
     }
 }
 
