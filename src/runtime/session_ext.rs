@@ -218,7 +218,10 @@ impl Connected {
     /// dropped, not played. Both drains run even when their sink is absent: the planes are bounded
     /// queues, and leaving one unread would let it fill and then discard the *newest* events —
     /// including, for rumble, the zero that stops a motor.
-    pub(super) fn pump_feedback_once(&self, pads: &mut super::pads::Pads) {
+    ///
+    /// `rumble` is **Controller rumble**: off, no pad's motors run. [`super::pad_session::bring_up`]
+    /// then opens no link for Switch rumble reports either.
+    pub(super) fn pump_feedback_once(&self, pads: &mut super::pads::Pads, rumble: bool) {
         let client = &self.client;
         let mut budget = FEEDBACK_DRAIN_BUDGET;
         while budget > 0 {
@@ -249,7 +252,7 @@ impl Connected {
                 break; // NoFrame (empty) or Closed (session over)
             };
             budget -= 1;
-            let Some(slot) = pads.wire_mut(cmd.pad) else {
+            let Some(slot) = pads.wire_mut(cmd.pad).filter(|_| rumble) else {
                 continue;
             };
             // While coil frames arrive, the motors belong to the derived envelope: the host still
@@ -294,7 +297,7 @@ impl Connected {
         for slot in pads.iter_mut() {
             if let Some((low, high)) = slot.extras.audio.as_ref().and_then(|a| a.envelope.take_change()) {
                 // 0 = until changed; envelope sends the stop.
-                if slot.rumble() {
+                if rumble && slot.rumble() {
                     let _ = slot.pad.set_rumble(low, high, 0);
                 }
             }

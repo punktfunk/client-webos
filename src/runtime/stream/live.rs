@@ -343,7 +343,7 @@ impl Stream {
         // its NDL audio pump. Nothing for this loop to do.
         //
         // Unconditional so both feedback planes keep draining with no pad attached.
-        cx.connected.pump_feedback_once(cx.pads);
+        cx.connected.pump_feedback_once(cx.pads, cx.settings.pad_rumble);
         // Skipped while the dialog owns the canvas.
         self.hud.draw(cx, &mut self.over, &self.ring_facts, dialog_shown);
         self.ended(cx)

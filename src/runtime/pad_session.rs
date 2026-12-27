@@ -175,7 +175,8 @@ pub(super) fn bring_up(
     };
     let audio_transport = matches!(link, Some(Link::Bluetooth(_))) || card.is_some();
     let caps = if registry.is_some() && slot.is_dualsense(setting) {
-        pad_audio::caps_for(settings, slot.rumble() || audio_transport, audio_transport)
+        let motors = settings.pad_rumble && slot.rumble();
+        pad_audio::caps_for(settings, motors || audio_transport, audio_transport)
     } else {
         0
     };
@@ -243,7 +244,7 @@ pub(super) fn bring_up(
         }
         None => {}
     }
-    if slot.is_switch_pro(setting) {
+    if settings.pad_rumble && slot.is_switch_pro(setting) {
         let link = dualsense::link_for(gamepad::SWITCH_PRO, slot.path.as_deref(), slot.serial.as_deref());
         match &link {
             Some(Link::Bluetooth(address)) => {
