@@ -219,6 +219,9 @@ pub struct ConnectParams {
     pub port: u16,
     /// Requested capture mode; the host clamps it and echoes the result in `client.mode()`.
     pub mode: Mode,
+    /// The size the picture is shown at when `mode` is larger: the host scales to it before it
+    /// encodes, so the decoder never sees more.
+    pub view: Option<(u32, u32)>,
     pub bitrate_kbps: u32,
     pub hdr_enabled: bool,
     /// Main10 at BT.709 without HDR. Subsumed by `hdr_enabled`.
@@ -355,6 +358,7 @@ fn dial(params: &ConnectParams, negotiated: &Negotiated, attempt: &ConnectAttemp
         // libopus here decodes either coupling, and NDL's plane takes only this one. A host that
         // answers legacy is re-encoded (`session::audio`).
         audio_layout: punktfunk_core::audio::AudioLayout::Standard,
+        view: params.view,
         video_codecs: negotiated.video_codecs,
         preferred_codec: negotiated.preferred_codec,
         display_hdr: negotiated.display_hdr,
