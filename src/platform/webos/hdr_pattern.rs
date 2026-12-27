@@ -145,6 +145,7 @@ fn run(stop: &Arc<AtomicBool>, rx: &mpsc::Receiver<Command>, meta: HdrMeta, patt
         // NDL paces the pattern. An unconfirmed plane does that (see `NdlVideo::run_clock_plane`).
         Some(ndl::AUDIO_PRIME_BUDGET),
         2,
+        0,
     )?));
     let video = &sink.0;
     let color = ColorInfo {

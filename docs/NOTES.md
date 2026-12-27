@@ -407,6 +407,10 @@ Backpressure: pump samples `render_buffer_length` every 500ms for the heartbeat 
 
 **What the G5 decodes at 3840x2160** (webOS 11.2, full-motion clips, every block coded): HEVC Main10 175 pictures/s up to 150 Mbit/s, 170 at 200, 118 at 300, so about 290 Mbit/s of bits. AV1 10-bit 138 pictures/s at 100 Mbit/s. At 300 Mbit/s and 120 pictures/s a feed that does not wait grows the queue by 0.7 MB a second.
 
+**The HEVC decoder waits for the next picture.** In a byte stream it starts on a picture when the next one begins. `ndl::v2::shape` ends every picture with an access unit delimiter, and the sink shows it one frame sooner. G5, webOS 11.2, 3840x2160, time from the feed to the sink's `current-pts`: 33 ms at 30 pictures/s (66 without), 17 to 33 at 60 (33 to 50), 25 to 33 at 120 (33 to 41), no picture dropped. AV1 is the same with and without a temporal delimiter after each unit. Changing these in the decoder library (`liblxv`) moved neither the delay nor the 175 pictures/s: decoding queue size, the low-latency level of decoder and sink, the `hfr`, `uhd` and `monopolize` flags, the pointer update mode.
+
+**AV1 needs its frame rate in the sequence header.** The player sets the sink up from it, and a stream that names none plays as 60 Hz. A 120 pictures/s stream from an NVENC host then shows 60 a second and drops 60, 100 to 175 ms behind (G5, webOS 11.2). `ndl::v2::shape` writes `timing_info` at the stream's rate into a header that has none: about 110 shown a second, 34 to 41 ms behind. HEVC from the same host names its rate.
+
 SMP (Starfish Media Pipeline) for webOS 3.5-4.x built+removed (#164): never verified real hardware, C++ shim, ACB sink, Settings row for NDL v1. Those TVs get NDL v1 (H.264/SDR).
 
 ## NDL generations: v2 (webOS 5+) and v1 (3.5-4.x)

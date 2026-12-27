@@ -233,6 +233,7 @@ fn load_player(client: &NativeClient, params: &MediaParams) -> Result<(Box<dyn V
                 } else {
                     2
                 },
+                resolved_mode.millihz(),
             )
             .context("NDL load")?,
         ))),
