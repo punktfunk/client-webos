@@ -326,6 +326,11 @@ pub fn jail_config_broken() -> bool {
     })
 }
 
+/// Whether Realtek's `GStreamer` plugins decode on this TV. LG ships this one on Realtek sets only.
+pub fn realtek_media() -> bool {
+    std::path::Path::new("/usr/lib/gstreamer-1.0/libgstrtkalsa.so").exists()
+}
+
 /// Refuses a decoder load on a TV whose sandbox hides the decoder's device. A refusal with a
 /// reason beats the black screen the load would give.
 pub fn ensure_jail_ok() -> anyhow::Result<()> {

@@ -10,12 +10,13 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Result};
 
 use crate::core::media::NotReady;
+use crate::platform::webos::device::realtek_media;
 
 use super::super::{
     arm_load, ensure_init, ensure_media_role, ensure_not_poisoned, ffi, lock_ffi, settle_before_retry,
     wait_load_completed, NdlCodec, AUDIO_PRIME_BUDGET, AUDIO_PROVE_BUDGET, LOAD_COMPLETED, LOAD_COMPLETE_TIMEOUT,
 };
-use super::plane::{plane_config, silence, PRIME_LEAD, PRIME_PACKET_MS, PRIME_RETRY};
+use super::plane::{plane_config, prime_limit_ms, prime_target_ms, silence, PRIME_PACKET_MS, PRIME_RETRY};
 use super::NdlVideo;
 
 /// How long past the `NDL_DirectMediaLoad` CALL [`NdlVideo::ensure_loaded`] holds frames while
@@ -163,9 +164,10 @@ impl NdlVideo {
     /// wait). Bursts only: dropped silently if plane doesn't exist yet.
     ///
     /// Highest stamp → `last_audio_pts_ms` as floor (rewind would mute; see [`Self::play_audio`]).
-    /// Ceiling locked at [`PRIME_LEAD`] packets above clock.
+    /// Ceiling at [`prime_target_ms`].
     fn prime_audio(fns: &'static ffi::V2, load_instant: Instant, budget: Duration, silence: &[u8]) -> (i64, bool) {
         let mut pts_ms = 0;
+        let limit_ms = prime_limit_ms(realtek_media());
         while !LOAD_COMPLETED.fired() {
             // Fatal is unchanging; budget spent only while load is plausibly coming.
             if super::super::fatal() {
@@ -180,8 +182,8 @@ impl NdlVideo {
                 );
                 return (pts_ms, false);
             }
-            // Ceiling at PRIME_LEAD packets ahead of clock; real audio pinned to this floor.
-            let target_ms = load_instant.elapsed().as_millis() as i64 + PRIME_LEAD * PRIME_PACKET_MS;
+            // Real audio is pinned to this floor.
+            let target_ms = prime_target_ms(load_instant.elapsed().as_millis() as i64, limit_ms);
             {
                 let _ffi = lock_ffi();
                 while pts_ms < target_ms {

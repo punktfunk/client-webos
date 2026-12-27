@@ -11,6 +11,7 @@ use anyhow::{bail, Result};
 use punktfunk_core::audio::OpusLayout;
 
 use crate::core::media::{AudioFormat, AudioPlane, AudioSink, Samples};
+use crate::platform::webos::device::realtek_media;
 
 use super::super::{ffi, lock_ffi, LOAD_COMPLETED};
 use super::NdlVideo;
@@ -47,6 +48,25 @@ pub(super) const PRIME_PACKET_MS: i64 = 5;
 /// How far ahead of wall-clock the prime's stamps may run, in packets — a burst big enough to
 /// configure a decoder, and the bound on how far its `last_audio_pts_ms` ceiling overshoots.
 pub(super) const PRIME_LEAD: i64 = 8;
+
+/// Silent packets a Realtek set gets before `LOADCOMPLETED`. Its Opus decoder drops every packet
+/// that arrives while 11 wait undecoded, and up to webOS 10.2 it releases the dropped packet's
+/// buffer again after freeing it, which ends the app.
+const REALTEK_PRIME_PACKETS: i64 = 10;
+
+/// Stamp the prime stops at: a Realtek set's whole allowance, no limit elsewhere.
+pub(super) fn prime_limit_ms(realtek: bool) -> i64 {
+    if realtek {
+        REALTEK_PRIME_PACKETS * PRIME_PACKET_MS
+    } else {
+        i64::MAX
+    }
+}
+
+/// Stamp a prime burst runs up to at `now_ms`: [`PRIME_LEAD`] packets ahead, never past `limit_ms`.
+pub(super) fn prime_target_ms(now_ms: i64, limit_ms: i64) -> i64 {
+    (now_ms + PRIME_LEAD * PRIME_PACKET_MS).min(limit_ms)
+}
 
 /// Lead the REAL stream's stamps carry over the player clock, on top of the packet's own arrival
 /// time. **Zero — aurora parity.** `ndl_audio.c:126-154` stamps every packet with `GetPts` and
@@ -228,6 +248,7 @@ impl NdlVideo {
         }
         // Logged per-load, so every capture carries the config that produced it.
         tracing::info!("NDL clock plane: route={route} feed=prime-until-confirmed plane_lead={PLANE_LEAD_MS}ms");
+        let limit_ms = prime_limit_ms(realtek_media());
         while !stop.load(Ordering::Relaxed) {
             self.check_plane_confirmed();
             if LOAD_COMPLETED.fired() {
@@ -240,7 +261,7 @@ impl NdlVideo {
                 let now_ms = (self.elapsed_ns() / 1_000_000) as i64;
                 // The PRIME's lead, not [`PLANE_LEAD_MS`]: this is the prime continuing, and the
                 // real stream's lead is 0, which would burst nothing at all.
-                if let Err(e) = self.burst_silence(now_ms, now_ms + PRIME_LEAD * PRIME_PACKET_MS) {
+                if let Err(e) = self.burst_silence(now_ms, prime_target_ms(now_ms, limit_ms)) {
                     tracing::warn!("NDL clock plane: carrying the prime failed: {e:#}");
                     return;
                 }
@@ -360,5 +381,33 @@ impl AudioPlane for NdlVideo {
 
     fn accepts_stream(&self) -> bool {
         self.plane_proven
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Packets both prime loops have fed after `ms`, from a load call that blocked for `blocked_ms`.
+    fn fed(realtek: bool, blocked_ms: i64, ms: i64) -> i64 {
+        let limit = prime_limit_ms(realtek);
+        let tick = PRIME_RETRY.as_millis() as i64;
+        let last = (blocked_ms..=ms)
+            .step_by(tick as usize)
+            .fold(0, |pts: i64, now| pts.max(prime_target_ms(now, limit)));
+        last / PRIME_PACKET_MS
+    }
+
+    #[test]
+    fn a_realtek_prime_stays_under_the_decoders_queue() {
+        for blocked_ms in [0, 40, 900] {
+            assert_eq!(fed(true, blocked_ms, 5_000), REALTEK_PRIME_PACKETS);
+        }
+    }
+
+    #[test]
+    fn the_prime_runs_on_everywhere_else() {
+        assert_eq!(fed(false, 0, 0), PRIME_LEAD);
+        assert_eq!(fed(false, 0, 500), 108);
     }
 }
