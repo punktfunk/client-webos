@@ -486,12 +486,13 @@ impl Stream {
                 cx.pads.publish_routes(&self.pad_routes);
             }
             // No microphone and no touch surface on a TV. Stream mute needs a zeroed
-            // decoded frame, and NDL's audio plane decodes Opus itself. `ring_facts`
-            // leaves `streamed_game` empty, so the dial never offers End game.
+            // decoded frame, and NDL's audio plane decodes Opus itself. `ring_facts` names no
+            // streamed game and no running file send, so the dial offers neither stop.
             RingCommand::ToggleMic
             | RingCommand::CycleTouchMode
             | RingCommand::ToggleStreamMute
-            | RingCommand::EndGame { .. } => {}
+            | RingCommand::EndGame { .. }
+            | RingCommand::StopSend => {}
             RingCommand::ToggleScrollInvert => {
                 cx.connected
                     .client
