@@ -420,6 +420,18 @@ mod sdl_tests {
         assert!(!util.is_active(&window));
 
         let audio = sdl.audio().unwrap();
+        // The menu's sounds come first and leave the device to the stream. A write waits for the
+        // device: half a second of sound takes about that long.
+        {
+            use pf_client_core::menu_sound::player::Output as _;
+            let mut speaker = crate::platform::webos::menu_sound::Speaker::open().unwrap();
+            let pcm = vec![0.1; speaker.frames() * 2];
+            let began = Instant::now();
+            for _ in 0..24_000 / speaker.frames() {
+                speaker.write(&pcm).unwrap();
+            }
+            assert!(began.elapsed() > Duration::from_millis(300), "{:?}", began.elapsed());
+        }
         for channels in [2, 6, 2, 6] {
             let depth = Arc::new(AtomicU32::new(0));
             let (player, sink) = AudioPlayer::new(&audio, channels, depth.clone()).unwrap();
