@@ -20,12 +20,16 @@ SYSROOT="$NDK_DIR/arm-webos-linux-gnueabi/sysroot"
 # the jail's `LD_LIBRARY_PATH=/usr/lib:$APPDIR/lib` — the TV's own libraries then get
 # our copy too, and webOS 11's /usr/lib/libhelpers.so.2 wants GLIBCXX_3.4.32 that the
 # SDK's 6.0.30 has never had. SDL reports that as "Failed to load webOS libraries".
-# Static keeps one binary correct on every firmware: our C++ runtime is ours, the TV's
-# stays the TV's. Nothing C++ crosses the boundary — SDL, NDL and Luna are all C.
+# Static keeps one binary correct on every firmware. Nothing C++ crosses the boundary — SDL,
+# NDL and Luna are all C.
+#
+# `--exclude-libs` keeps the archive's symbols out of the binary's exports. The TV's
+# libstdc++ calls its own `__cxa_begin_cleanup` by name, so an exported copy of ours takes
+# that call, and an exception LG's code throws and catches aborts the app.
 n=$#
 for arg in "$@"; do
     case "$arg" in
-    -lstdc++) set -- "$@" "$SYSROOT/usr/lib/libstdc++.a" ;;
+    -lstdc++) set -- "$@" "-Wl,--exclude-libs,ALL" "$SYSROOT/usr/lib/libstdc++.a" ;;
     *) set -- "$@" "$arg" ;;
     esac
 done

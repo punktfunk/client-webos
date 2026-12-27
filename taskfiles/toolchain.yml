@@ -112,6 +112,12 @@ tasks:
         {{.NDK_DIR}}/bin/arm-webos-linux-gnueabi-strip \
           "$STAGE_DIR/bin/punktfunk-webos" "$STAGE_DIR/lib/libSDL3.so.0" \
           "$STAGE_DIR/lib/libfreetype.so.6"
+        # What the binary exports replaces the same symbol in every TV library it loads.
+        EXPORTS="$({{.NDK_DIR}}/bin/arm-webos-linux-gnueabi-nm -D --defined-only "$STAGE_DIR/bin/punktfunk-webos")"
+        EXTRA="$(echo "$EXPORTS" | awk '{print $NF}' | grep -vxE '_init|_fini|FcPatternGetWithBinding|gst_app_src_push_buffer' || true)"
+        if [ -n "$EXTRA" ]; then
+          echo "error: punktfunk-webos exports symbols the TV's libraries would bind to:" $EXTRA >&2; exit 1
+        fi
         # PROBES=1 ships pfprobe (diagnostics CLI); omit by default (250KB, SSH-only).
         if [ -n "{{.PROBES}}" ]; then
           cp "target/{{.TARGET}}/release/pfprobe" "$STAGE_DIR/bin/"
