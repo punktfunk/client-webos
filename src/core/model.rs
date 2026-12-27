@@ -74,10 +74,9 @@ impl AudioRoutePref {
     }
 }
 
-/// The one bitrate ceiling this client has. It bounds the manual bitrate AND, through `main`,
-/// `punktfunk_core::abr`'s automatic wire-budget climb (`PUNKTFUNK_ABR_MAX_MBPS`) and the startup
-/// link-capacity probe's burst target (`PUNKTFUNK_ABR_PROBE_KBPS`) — an Automatic session that
-/// could climb past what the manual pick allows would just be a second, hidden setting.
+/// The highest rate the client's own Automatic climbs to, through `main`
+/// (`PUNKTFUNK_ABR_MAX_MBPS`). A host that decides the rate does not read it. The limit of a fixed
+/// rate is the menu's, in `pf-console-ui`.
 pub const BITRATE_MAX_KBPS: u32 = 200_000;
 
 /// A slider's discrete positions: a closed range walked in fixed steps.

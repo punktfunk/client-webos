@@ -378,7 +378,7 @@ Replaced mapping (fixed `base = player0 + (host_pts - host0)` + lead trim) gone.
 
 Don't read slow start as bug — host compositor has own startup. Matters: probe packet drops+no video.
 
-**Cap is client's.** `main.rs` `set_abr_env` sets `PUNKTFUNK_ABR_PROBE_KBPS` to 320Mbps before threads (`setenv` thread-unsafe, core reads while building pump) — connection test proven-safe, clears core 70% margin, far below ~1.8Gbps 4K120 target. `PUNKTFUNK_ABR_MAX_MBPS` clamps learned ceiling to slider's 200Mbps. Host/network owns climbs; NDL contributes measured backpressure.
+**Cap is client's.** `main.rs` `set_abr_env` sets `PUNKTFUNK_ABR_PROBE_KBPS` to 320Mbps before threads (`setenv` thread-unsafe, core reads while building pump) — connection test proven-safe, clears core 70% margin, far below ~1.8Gbps 4K120 target. `PUNKTFUNK_ABR_MAX_MBPS` clamps learned ceiling to 200Mbps; menu's fixed rate goes to 400. Host/network owns climbs; NDL contributes measured backpressure.
 
 Blind alleys:
 
