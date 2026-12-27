@@ -15,6 +15,7 @@ pub(crate) mod ioctl;
 pub mod keyboard;
 pub mod ls2;
 pub mod luna;
+pub mod menu_lane;
 pub mod mouse;
 pub mod ndl;
 pub mod pad_link;

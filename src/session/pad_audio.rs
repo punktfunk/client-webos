@@ -286,19 +286,11 @@ impl Envelope {
     /// Decimates one decoded coil frame (interleaved stereo 48 kHz) into the ring. The soft-float
     /// math runs before the lock, which the Bluetooth sender takes every report.
     fn push_coils(&self, pcm: &[f32]) {
-        // Mean of the block scaled to s8; 127/16 is exact, so this equals `/ N * 127`.
-        const SCALE: f32 = 127.0 / COIL_DECIMATION as f32;
-        let q = |v: f32| (v * SCALE).round().clamp(-127.0, 127.0) as i8;
         let mut frames = [[0i8; 2]; 64];
         for blocks in pcm.chunks(COIL_DECIMATION * 2 * frames.len()) {
             let mut n = 0;
             for block in blocks.chunks_exact(COIL_DECIMATION * 2) {
-                let (mut l, mut r) = (0f32, 0f32);
-                for s in block.chunks_exact(2) {
-                    l += s[0];
-                    r += s[1];
-                }
-                frames[n] = [q(l), q(r)];
+                frames[n] = coil_sample(block);
                 n += 1;
             }
             let mut ring = self.coils.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -314,6 +306,28 @@ impl Envelope {
         self.levels.store((q(low) << 16) | q(high), Ordering::Relaxed);
         self.last_frame_ms.store(self.now_ms(), Ordering::Relaxed);
     }
+}
+
+/// One 3 kHz coil sample: the mean of [`COIL_DECIMATION`] stereo frames, as s8.
+fn coil_sample(block: &[f32]) -> [i8; 2] {
+    // 127/16 is exact, so this equals `/ N * 127`.
+    const SCALE: f32 = 127.0 / COIL_DECIMATION as f32;
+    let q = |v: f32| (v * SCALE).round().clamp(-127.0, 127.0) as i8;
+    let (mut l, mut r) = (0f32, 0f32);
+    for s in block.chunks_exact(2) {
+        l += s[0];
+        r += s[1];
+    }
+    [q(l), q(r)]
+}
+
+/// One report's coil frames out of [`SPEAKER_IN_SAMPLES`] stereo frames at 48 kHz.
+pub fn coil_report(pcm: &[f32]) -> [[i8; 2]; COIL_REPORT_FRAMES] {
+    let mut frames = [[0; 2]; COIL_REPORT_FRAMES];
+    for (frame, block) in frames.iter_mut().zip(pcm.chunks_exact(COIL_DECIMATION * 2)) {
+        *frame = coil_sample(block);
+    }
+    frames
 }
 
 /// Each pad's [`Envelope`], by wire pad index. The decode thread routes every frame through it,

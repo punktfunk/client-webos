@@ -13,6 +13,7 @@ use pf_console_ui::{
     Console, ConsoleEntry, ConsoleHandles, ConsoleOptions, Device, InputSource, Key, PadTestState, Platform, Viewport,
 };
 
+use super::cues::{self, Cues};
 use super::*;
 use crate::core::perf::{ArtSnapshot, Perf};
 use crate::services::store::console::ConsoleStore;
@@ -136,6 +137,7 @@ pub(super) fn run(
     let mut perf = Perf::new();
     perf.mark(if opened_on_a_shelf { "library" } else { "home" });
     let mut nav = MenuNav::new();
+    let mut cues = Cues::new();
     let mut sample = MenuSample::default();
     // The input test's last reading, so an unchanged one is not sent again.
     let mut test_last: Option<PadReading> = None;
@@ -281,9 +283,8 @@ pub(super) fn run(
                         }
                     }
                     if let Some(ev) = menu_event(k) {
-                        // The haptic pulse is dropped: the remote has none, and the pad's own
-                        // rumble is the stream's lane (`session::pad_audio`).
-                        let _ = console.menu(ev, InputSource::Keys);
+                        // A key raises no cue: the remote has nothing to play one on.
+                        console.menu(ev, InputSource::Keys);
                     }
                 }
                 Event::KeyUp { keycode: Some(k), .. } if is_ok(k) => {
@@ -333,6 +334,9 @@ pub(super) fn run(
         // opened; its buttons still reach the shell, as keys, and its Back leaves the input test.
         if !open_pads.is_empty() {
             sample = merge_samples(open_pads.iter().map(pad_sample));
+            if let Some(slot) = open_pads.iter().find(|slot| cues::moves(&pad_sample(slot))) {
+                cues.acted = Some(slot.id);
+            }
         }
         menu_out.clear();
         let test = service.pad_test().then(|| pad_reading(open_pads));
@@ -340,10 +344,17 @@ pub(super) fn run(
             handles.console.set_pad_test(state);
         }
         for ev in menu_out.drain(..) {
-            console.menu(ev, InputSource::Pad);
+            if let Some(feel) = console.menu(ev, InputSource::Pad) {
+                store.with(|s| cues.play(open_pads, feel, &s.settings, Instant::now()));
+            }
         }
 
         service.tick();
+
+        while let Some(feel) = console.take_feel() {
+            store.with(|s| cues.play(open_pads, feel, &s.settings, Instant::now()));
+        }
+        cues.tick(open_pads, Instant::now());
 
         // What the shell asked for.
         while let Some(action) = console.take_action() {
@@ -529,6 +540,7 @@ pub(super) fn run(
         }
     };
 
+    cues.stop(open_pads);
     // A quit while the first frame was due: nothing will stream it.
     if let Some(launch) = reveal.take() {
         launch.abandon();

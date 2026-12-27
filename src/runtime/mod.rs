@@ -403,6 +403,7 @@ enum StreamOutcome {
 
 mod calibration;
 mod console_flow;
+mod cues;
 mod input;
 mod overlay;
 mod pad_session;

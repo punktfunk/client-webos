@@ -144,6 +144,8 @@ Only sniff methods in `bluetooth2` API; no link-policy/QoS call (nothing persist
 
 **Feed pad at its clock, never faster.** One report per 10.667ms, tick lands on next future interval, never fires twice at once. Measured 110 reports/s vs pad's 93.75 broke speech. Pre-fill uses 2 reports/tick; stop when ring depth=target (after pre-fill, depth is clock drift). Pre-fill hold ends at 10 reports or 40ms without a speaker frame (short sounds play what they have); ring is emptied when lane's 250ms hold expires. A skipped tick repays up to 2 reports, only from real audio in the ring (a stall must not drain the pad's FIFO for good). Silence frames go through the live encoder: the pad's Opus decoder predicts from the previous frame. USB lane: same start rule, 20ms/40ms.
 
+**Menu cues have their own lane** (`platform::webos::menu_lane`, `runtime::cues`). The stream's 100ms pre-fill would play a cue late, so this one sends at most 32ms ahead, then 250ms of silence. The kernel's rumble report mutes the coils, so each cue starts with a speaker setup report. Other pads play cues on their motors. In sniff a 30ms rumble's start and stop leave in the same burst and nothing is felt: `PadLink::awake` holds the links from the first cue until 30s after the last. Not yet felt on a TV.
+
 ## Pad audio (`0xD1`): both lanes on a Bluetooth pad
 
 `session::pad_audio` declares `CAP_HAPTICS` (`set_pad_audio_caps` **before** the `GamepadArrival`,

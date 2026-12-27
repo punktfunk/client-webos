@@ -220,7 +220,7 @@ impl Drop for PadSink {
 
 /// Frames per write: 5 ms. Short enough that a lane starting mid-chunk is not audibly late,
 /// long enough that the write rate is nowhere near the pad's per-millisecond packet rate.
-const CHUNK_FRAMES: usize = 240;
+pub const CHUNK_FRAMES: usize = 240;
 
 /// Stereo samples the speaker ring holds before a burst plays: 20 ms, two host frames of cushion
 /// so the ring does not run dry between arrivals. A shorter burst starts once the lane is quiet.
@@ -288,15 +288,7 @@ pub fn spawn(
                     speaker.fill(0.0);
                 }
                 envelope.take_coils_pcm(&mut coils);
-                let q = |v: f32| (v.clamp(-1.0, 1.0) * 32767.0) as i16;
-                for (i, frame) in out.chunks_exact_mut(CHANNELS).enumerate() {
-                    // ch0/ch1 are the headphone pair, ch1 doubling as the internal speaker;
-                    // ch2/ch3 are the coils. The pad's own hardware layout, not a choice.
-                    frame[0] = q(speaker[i * 2]);
-                    frame[1] = q(speaker[i * 2 + 1]);
-                    frame[2] = q(coils[i * 2]);
-                    frame[3] = q(coils[i * 2 + 1]);
-                }
+                interleave(&speaker, &coils, &mut out);
                 if let Err(e) = sink.write(&out, &stop) {
                     tracing::warn!("pad audio: wired lane stopped; coils return to the motors: {e:#}");
                     break;
@@ -304,6 +296,18 @@ pub fn spawn(
             }
         })
         .ok()
+}
+
+/// Two stereo lanes in the pad's own channel layout: ch0/ch1 are the headphone pair, ch1 doubling
+/// as the internal speaker; ch2/ch3 are the coils.
+pub fn interleave(speaker: &[f32], coils: &[f32], out: &mut [i16]) {
+    let q = |v: f32| (v.clamp(-1.0, 1.0) * 32767.0) as i16;
+    for (i, frame) in out.chunks_exact_mut(CHANNELS).enumerate() {
+        frame[0] = q(speaker[i * 2]);
+        frame[1] = q(speaker[i * 2 + 1]);
+        frame[2] = q(coils[i * 2]);
+        frame[3] = q(coils[i * 2 + 1]);
+    }
 }
 
 /// The wired lane's claim on the coils, for exactly as long as the lane can play them. Claim and
