@@ -73,7 +73,7 @@ jobs:
       - name: Verify .ipk against firmware symbol data
         run: |
           set -uo pipefail
-          webosbrew-ipk-verify dist/*.ipk --fw-releases '>=4' \
+          webosbrew-ipk-verify dist/*.ipk --fw-releases '>=3.5' \
             --details --format markdown | tee -a "$GITHUB_STEP_SUMMARY"
           exit "${PIPESTATUS[0]}"
 

@@ -109,9 +109,12 @@ tasks:
         # libstdc++ linked statically; bundled versions break TV's DT_RPATH.
         # Bundle FreeType 2.13 COLRv1 support; webOS 9.0+ has entry points Skia needs.
         cp -L {{.SYSROOT}}/usr/lib/libfreetype.so.6 "$STAGE_DIR/lib/libfreetype.so.6"
+        # FreeType needs libbz2.so.1, and webOS 3.x has only libbz2.so.0. Newer TVs load
+        # their own copy: the app sandbox searches /usr/lib before the app's lib/.
+        cp -L {{.SYSROOT}}/usr/lib/libbz2.so.1 "$STAGE_DIR/lib/libbz2.so.1"
         {{.NDK_DIR}}/bin/arm-webos-linux-gnueabi-strip \
           "$STAGE_DIR/bin/punktfunk-webos" "$STAGE_DIR/lib/libSDL3.so.0" \
-          "$STAGE_DIR/lib/libfreetype.so.6"
+          "$STAGE_DIR/lib/libfreetype.so.6" "$STAGE_DIR/lib/libbz2.so.1"
         # What the binary exports replaces the same symbol in every TV library it loads.
         EXPORTS="$({{.NDK_DIR}}/bin/arm-webos-linux-gnueabi-nm -D --defined-only "$STAGE_DIR/bin/punktfunk-webos")"
         EXTRA="$(echo "$EXPORTS" | awk '{print $NF}' | grep -vxE '_init|_fini|FcPatternGetWithBinding|gst_app_src_push_buffer' || true)"
