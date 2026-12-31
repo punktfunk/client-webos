@@ -401,7 +401,7 @@ dependencies = [
 [[package]]
 name = "cros-codecs"
 version = "0.0.5"
-source = "git+https://git.unom.io/unom/punktfunk?rev=46763d1968d3045539d5fc5592ec83cf782adf68#46763d1968d3045539d5fc5592ec83cf782adf68"
+source = "git+https://git.unom.io/unom/punktfunk?rev=ea9ecf728e15b00eeed8f06cf098cb3d578653bd#ea9ecf728e15b00eeed8f06cf098cb3d578653bd"
 dependencies = [
  "log",
  "memchr",
@@ -684,7 +684,7 @@ dependencies = [
 [[package]]
 name = "fec-rs"
 version = "0.1.0"
-source = "git+https://git.unom.io/unom/punktfunk?rev=46763d1968d3045539d5fc5592ec83cf782adf68#46763d1968d3045539d5fc5592ec83cf782adf68"
+source = "git+https://git.unom.io/unom/punktfunk?rev=ea9ecf728e15b00eeed8f06cf098cb3d578653bd#ea9ecf728e15b00eeed8f06cf098cb3d578653bd"
 
 [[package]]
 name = "fiat-crypto"
@@ -1284,7 +1284,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 [[package]]
 name = "pf-bitstream"
 version = "1.0.0"
-source = "git+https://git.unom.io/unom/punktfunk?rev=46763d1968d3045539d5fc5592ec83cf782adf68#46763d1968d3045539d5fc5592ec83cf782adf68"
+source = "git+https://git.unom.io/unom/punktfunk?rev=ea9ecf728e15b00eeed8f06cf098cb3d578653bd#ea9ecf728e15b00eeed8f06cf098cb3d578653bd"
 dependencies = [
  "cros-codecs",
  "tracing",
@@ -1293,7 +1293,7 @@ dependencies = [
 [[package]]
 name = "pf-client-core"
 version = "1.0.0"
-source = "git+https://git.unom.io/unom/punktfunk?rev=46763d1968d3045539d5fc5592ec83cf782adf68#46763d1968d3045539d5fc5592ec83cf782adf68"
+source = "git+https://git.unom.io/unom/punktfunk?rev=ea9ecf728e15b00eeed8f06cf098cb3d578653bd#ea9ecf728e15b00eeed8f06cf098cb3d578653bd"
 dependencies = [
  "anyhow",
  "cfg_aliases",
@@ -1314,7 +1314,7 @@ dependencies = [
 [[package]]
 name = "pf-console-app"
 version = "1.0.0"
-source = "git+https://git.unom.io/unom/punktfunk?rev=46763d1968d3045539d5fc5592ec83cf782adf68#46763d1968d3045539d5fc5592ec83cf782adf68"
+source = "git+https://git.unom.io/unom/punktfunk?rev=ea9ecf728e15b00eeed8f06cf098cb3d578653bd#ea9ecf728e15b00eeed8f06cf098cb3d578653bd"
 dependencies = [
  "anyhow",
  "image",
@@ -1336,7 +1336,7 @@ dependencies = [
 [[package]]
 name = "pf-console-ui"
 version = "1.0.0"
-source = "git+https://git.unom.io/unom/punktfunk?rev=46763d1968d3045539d5fc5592ec83cf782adf68#46763d1968d3045539d5fc5592ec83cf782adf68"
+source = "git+https://git.unom.io/unom/punktfunk?rev=ea9ecf728e15b00eeed8f06cf098cb3d578653bd#ea9ecf728e15b00eeed8f06cf098cb3d578653bd"
 dependencies = [
  "anyhow",
  "dioxus-core",
@@ -1356,7 +1356,7 @@ dependencies = [
 [[package]]
 name = "pf-invite"
 version = "1.0.0"
-source = "git+https://git.unom.io/unom/punktfunk?rev=46763d1968d3045539d5fc5592ec83cf782adf68#46763d1968d3045539d5fc5592ec83cf782adf68"
+source = "git+https://git.unom.io/unom/punktfunk?rev=ea9ecf728e15b00eeed8f06cf098cb3d578653bd#ea9ecf728e15b00eeed8f06cf098cb3d578653bd"
 dependencies = [
  "chacha20poly1305",
  "hmac 0.13.0",
@@ -1366,12 +1366,12 @@ dependencies = [
 [[package]]
 name = "pf-l10n"
 version = "1.0.0"
-source = "git+https://git.unom.io/unom/punktfunk?rev=46763d1968d3045539d5fc5592ec83cf782adf68#46763d1968d3045539d5fc5592ec83cf782adf68"
+source = "git+https://git.unom.io/unom/punktfunk?rev=ea9ecf728e15b00eeed8f06cf098cb3d578653bd#ea9ecf728e15b00eeed8f06cf098cb3d578653bd"
 
 [[package]]
 name = "pf-update-check"
 version = "1.0.0"
-source = "git+https://git.unom.io/unom/punktfunk?rev=46763d1968d3045539d5fc5592ec83cf782adf68#46763d1968d3045539d5fc5592ec83cf782adf68"
+source = "git+https://git.unom.io/unom/punktfunk?rev=ea9ecf728e15b00eeed8f06cf098cb3d578653bd#ea9ecf728e15b00eeed8f06cf098cb3d578653bd"
 dependencies = [
  "serde",
  "serde_json",
@@ -1381,7 +1381,7 @@ dependencies = [
 [[package]]
 name = "pf-video-codec"
 version = "1.0.0"
-source = "git+https://git.unom.io/unom/punktfunk?rev=46763d1968d3045539d5fc5592ec83cf782adf68#46763d1968d3045539d5fc5592ec83cf782adf68"
+source = "git+https://git.unom.io/unom/punktfunk?rev=ea9ecf728e15b00eeed8f06cf098cb3d578653bd#ea9ecf728e15b00eeed8f06cf098cb3d578653bd"
 
 [[package]]
 name = "pin-project"
@@ -1495,7 +1495,7 @@ dependencies = [
 [[package]]
 name = "punktfunk-core"
 version = "1.0.0"
-source = "git+https://git.unom.io/unom/punktfunk?rev=46763d1968d3045539d5fc5592ec83cf782adf68#46763d1968d3045539d5fc5592ec83cf782adf68"
+source = "git+https://git.unom.io/unom/punktfunk?rev=ea9ecf728e15b00eeed8f06cf098cb3d578653bd#ea9ecf728e15b00eeed8f06cf098cb3d578653bd"
 dependencies = [
  "aes-gcm",
  "aws-lc-rs",
@@ -2175,7 +2175,7 @@ dependencies = [
 [[package]]
 name = "subsecond"
 version = "0.7.10"
-source = "git+https://git.unom.io/unom/punktfunk?rev=46763d1968d3045539d5fc5592ec83cf782adf68#46763d1968d3045539d5fc5592ec83cf782adf68"
+source = "git+https://git.unom.io/unom/punktfunk?rev=ea9ecf728e15b00eeed8f06cf098cb3d578653bd#ea9ecf728e15b00eeed8f06cf098cb3d578653bd"
 
 [[package]]
 name = "subtle"
