@@ -21,6 +21,26 @@ pub(crate) fn handlers(record: &str) -> impl Iterator<Item = &str> {
         .flat_map(str::split_whitespace)
 }
 
+/// The record's vendor and product (`I: Bus=0005 Vendor=045e Product=0b22 Version=0101`).
+pub(crate) fn ids(record: &str) -> Option<(u16, u16)> {
+    let line = record.lines().find_map(|l| l.trim().strip_prefix("I: "))?;
+    let field = |name: &str| {
+        line.split_whitespace()
+            .find_map(|f| f.strip_prefix(name))
+            .and_then(|v| u16::from_str_radix(v, 16).ok())
+    };
+    Some((field("Vendor=")?, field("Product=")?))
+}
+
+/// The record's `P: Phys=` as the kernel spells it; `None` when absent or empty.
+pub(crate) fn phys(record: &str) -> Option<&str> {
+    record
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("P: Phys="))
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+}
+
 /// The record's `U: Uniq=`, lowercased; `None` when absent or empty.
 pub(crate) fn uniq(record: &str) -> Option<String> {
     record

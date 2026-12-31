@@ -11,6 +11,7 @@ use sdl3::joystick::JoystickId;
 
 use crate::core::dial::PadDial;
 use crate::platform::webos::gamepad;
+use crate::platform::webos::pad_grab::PadGrab;
 use crate::services::store::GamepadType;
 
 pub(super) struct Slot {
@@ -99,6 +100,8 @@ pub(super) struct Pads {
     slots: Vec<Slot>,
     /// The last stream's pad shortcuts ([`crate::core::dial::pad_shortcuts`]): a pad that joins runs them.
     shortcuts: Shortcuts,
+    /// Kept across the menus and the stream, so a hand-over between them leaves no gap.
+    grab: PadGrab,
 }
 
 /// Lowest free wire index, or `None` when every slot is taken.
@@ -234,6 +237,14 @@ impl Pads {
 
     pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = &mut Slot> {
         self.slots.iter_mut()
+    }
+
+    /// Keeps the TV from reading these pads as keyboards while the app has focus. Every tick, in
+    /// the menus as in the stream: the keys it makes of the sticks reach this app too, and the
+    /// left stick's Y is axis 1, `KEY_ESC`, which the menus take for Back.
+    pub(super) fn hold_from_tv(&mut self, focused: bool) {
+        let pads = self.slots.iter().map(|slot| (slot.id, slot.path.as_deref()));
+        self.grab.sync(focused, pads);
     }
 
     pub(super) fn is_empty(&self) -> bool {
