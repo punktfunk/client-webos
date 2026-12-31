@@ -13,6 +13,8 @@ use pf_console_ui::{
     Console, ConsoleEntry, ConsoleHandles, ConsoleOptions, Device, InputSource, Key, PadTestState, Platform, Viewport,
 };
 use punktfunk_core::client::PqPin;
+use punktfunk_core::reject::RejectReason;
+use punktfunk_core::PunktfunkError;
 
 use super::cues::{self, Cues};
 use super::*;
@@ -396,7 +398,10 @@ pub(super) fn run(
                         Err(e) => {
                             tracing::warn!("console: launch refused: {e:#}");
                             console.session_phase(SessionPhase::Ended(
-                                pf_client_core::connect::ConnectOutcome::ConnectFailed(e.to_string()),
+                                pf_client_core::connect::ConnectOutcome::ConnectFailed(crate::core::errors::friendly(
+                                    &e,
+                                    pf_l10n::client::dial_stream_start_failed(),
+                                )),
                             ));
                         }
                     }
@@ -672,7 +677,7 @@ fn start_launch(
 
 /// The dial for a launch: the resolved record's name, else the pin the shell handed back, and the
 /// ML-DSA-87 pin of the record that name has. Only a host with no record is held to its advert's:
-/// anything on the network can send one. Fails for a host this TV has no pin for.
+/// anything on the network can send one. A host this TV has no pin for has to be paired again.
 fn launch_target(state: &store::Persisted, want: Launch) -> Result<ConnectTarget> {
     let Launch {
         addr,
@@ -690,7 +695,7 @@ fn launch_target(state: &store::Persisted, want: Launch) -> Result<ConnectTarget
     let fingerprint = known
         .and_then(crate::core::model::KnownHost::fingerprint)
         .or_else(|| shared::parse_fp(&fp_hex))
-        .context("that host isn't paired with this TV yet")?;
+        .ok_or_else(|| PunktfunkError::Rejected(RejectReason::PairAgain, Default::default()))?;
     Ok(ConnectTarget {
         host: addr,
         port,
@@ -1027,6 +1032,11 @@ mod tests {
         let target = launch_target(&state, want("33".repeat(32))).expect("the shell's pin");
         let advert = Some(PqPin::Pending([0x44; 32]));
         assert_eq!((target.fingerprint, target.pq), ([0x33; 32], advert));
+        let unpaired = launch_target(&store::Persisted::default(), want(String::new()));
+        assert_eq!(
+            crate::core::errors::friendly(&unpaired.err().expect("no pin"), "unused"),
+            pf_l10n::host::reject_pair_again()
+        );
     }
 
     #[test]

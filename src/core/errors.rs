@@ -24,6 +24,21 @@ pub fn connect_notice(err: &anyhow::Error) -> String {
 mod tests {
     use super::*;
 
+    /// A host this TV holds no ML-DSA-87 pin for, and one that has no such certificate: the notice
+    /// says to pair again, or to update the host.
+    #[test]
+    fn a_broken_pairing_and_an_old_host_name_their_fix() {
+        use pf_l10n::host;
+        use punktfunk_core::reject::RejectReason::{HostNeedsUpdate, PairAgain};
+        let said = |why| {
+            let refused = PunktfunkError::Rejected(why, Default::default());
+            connect_notice(&anyhow::Error::new(refused).context("connect"))
+        };
+        let want = pf_l10n::client::dial_connect_failed;
+        assert_eq!(said(PairAgain), want(host::reject_pair_again()));
+        assert_eq!(said(HostNeedsUpdate), want(host::reject_host_needs_update()));
+    }
+
     #[test]
     fn a_blocked_decoder_names_its_fix_and_the_log_keeps_the_device() {
         let blocked = DecoderBlocked { machine: "k5lp".into() };
