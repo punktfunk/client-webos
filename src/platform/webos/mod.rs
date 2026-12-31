@@ -19,6 +19,7 @@ pub mod menu_lane;
 pub mod menu_sound;
 pub mod mouse;
 pub mod ndl;
+pub mod pad_grab;
 pub mod pad_link;
 pub mod pad_mic;
 pub(crate) mod proc_input;

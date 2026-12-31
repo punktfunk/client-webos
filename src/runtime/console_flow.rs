@@ -331,6 +331,8 @@ pub(super) fn run(
             }
         }
 
+        open_pads.hold_from_tv(window_focused());
+
         // Every open pad through the shared synthesizer, so repeats, dead zone and hysteresis
         // match every other client rather than being re-invented here. The remote is never
         // opened; its buttons still reach the shell, as keys, and its Back leaves the input test.

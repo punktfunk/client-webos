@@ -47,6 +47,14 @@ struct DevInfo {
     product: i16,
 }
 
+/// What a hidraw node shares with the evdev nodes the kernel built from the same device. Not its
+/// `Uniq`: webOS 6's kernel (4.4) has no `HIDIOCGRAWUNIQ`.
+pub struct Identity {
+    pub vendor: u16,
+    pub product: u16,
+    pub phys: String,
+}
+
 /// An open `/dev/hidraw*`.
 pub struct Hidraw {
     fd: libc::c_int,
@@ -105,6 +113,17 @@ impl Hidraw {
         Self::open(path, libc::O_RDONLY)?.uniq()
     }
 
+    /// The [`Identity`] of the device behind the node at `path`, whichever bus it is on.
+    pub fn identity_of(path: &str) -> Option<Identity> {
+        let node = Self::open(path, libc::O_RDONLY)?;
+        let info = node.info()?;
+        Some(Identity {
+            vendor: info.vendor as u16,
+            product: info.product as u16,
+            phys: node.string_ioctl(HIDIOCGRAWPHYS)?.trim().to_string(),
+        })
+    }
+
     /// The USB device path the kernel built this node's `phys` from (`usb-<host>-<port>`), the
     /// same string USB audio names its card by — which is what ties a pad to its own card.
     pub fn usb_path(&self) -> Option<String> {
@@ -137,12 +156,18 @@ impl Hidraw {
         std::str::from_utf8(&buf[..end]).ok().map(str::to_string)
     }
 
-    /// Whether this node is `pad` on USB, per the driver's own answer.
-    fn is_wired(&self, pad: Pad) -> bool {
+    /// The driver's own answer to which device this is.
+    fn info(&self) -> Option<DevInfo> {
         let mut info = DevInfo::default();
         // SAFETY: `info` is a live local of exactly the size the ioctl writes.
         let rc = unsafe { libc::ioctl(self.fd, HIDIOCGRAWINFO, &raw mut info) };
-        rc >= 0 && info.bustype == BUS_USB && pad.is(info.vendor as u16, info.product as u16)
+        (rc >= 0).then_some(info)
+    }
+
+    /// Whether this node is `pad` on USB.
+    fn is_wired(&self, pad: Pad) -> bool {
+        self.info()
+            .is_some_and(|info| info.bustype == BUS_USB && pad.is(info.vendor as u16, info.product as u16))
     }
 
     /// Takes the next queued input report into `buf` and returns its length, or `None` once the

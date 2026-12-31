@@ -638,7 +638,7 @@ impl Stream {
 
     /// Pointer capture and the HID grab follow the dialog, the dial and focus. Who draws the
     /// pointer follows the HID mouse: while one drives the host, the TV's arrow hides.
-    fn sync_capture(&mut self, cx: &Cx<'_>, events: &sdl3::EventPump) {
+    fn sync_capture(&mut self, cx: &mut Cx<'_>, events: &sdl3::EventPump) {
         // The dialog is navigated with the Magic Remote's pointer, so a captured stream
         // must hand the pointer back while it's up — hidden/relative there'd be nothing
         // to aim with. Recaptured on dismiss. The evdev reader releases its grabs for the
@@ -654,6 +654,8 @@ impl Stream {
             // Deactivating releases whatever HID held on the host.
             hid.set_active(hid_active);
         }
+        // Focus alone, unlike the HID grab: the dialog and the dial are driven with the pad.
+        cx.pads.hold_from_tv(self.focused);
         self.input_suspended = self.disconnect.is_open();
         // Desktop mode aims with the TV's arrow, which never draws for a mouse node the reader
         // holds, so the host draws its own while one is plugged in. Keyed to the mouse, not the

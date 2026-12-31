@@ -667,6 +667,31 @@ fn apply_grab(devices: &mut [Device], want: bool) {
     }
 }
 
+/// Takes the node exclusively for `fd`'s open file, or hands it back, for [`super::pad_grab`].
+pub(super) fn grab(fd: RawFd, want: bool) -> std::io::Result<()> {
+    // SAFETY: plain integer ioctl (see `eviocgrab`'s doc); the kernel reads the argument by value.
+    if unsafe { libc::ioctl(fd, eviocgrab(), libc::c_int::from(want)) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Whether a key or button on the node is down (`EVIOCGKEY`). `false` when the ioctl fails.
+pub(super) fn any_key_down(fd: RawFd) -> bool {
+    let mut keys = [0u8; 128];
+    // SAFETY: as `event_bits` — length-encoding request, buffer of that length.
+    let rc = unsafe { libc::ioctl(fd, eviocg(0x18, keys.len() as u32), keys.as_mut_ptr()) };
+    rc >= 0 && any_real_key(keys)
+}
+
+/// Whether `keys`, a bitmap by key code, has one down other than `KEY_UNKNOWN`: the kernel's code
+/// for usages it cannot name. An Xbox Elite 2 over Bluetooth holds that one from connect on.
+fn any_real_key(mut keys: [u8; 128]) -> bool {
+    const KEY_UNKNOWN: usize = 240;
+    keys[KEY_UNKNOWN / 8] &= !(1 << (KEY_UNKNOWN % 8));
+    keys.iter().any(|&b| b != 0)
+}
+
 /// `EVIOCGUNIQ` — `hid-playstation` sets it to the pad's MAC on every node it publishes, which is
 /// what ties a touchpad or motion node to the controller SDL opened.
 fn fd_uniq(fd: RawFd) -> Option<String> {
@@ -1003,6 +1028,15 @@ fn button_code(code: u16) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stuck_unknown_key_is_not_a_press() {
+        let mut keys = [0u8; 128];
+        keys[240 / 8] = 1;
+        assert!(!any_real_key(keys));
+        keys[0x130 / 8] = 1; // `BTN_SOUTH`
+        assert!(any_real_key(keys));
+    }
 
     fn raw(kind: u16, code: u16, value: i32) -> Vec<u8> {
         let ev = InputEventRaw {
