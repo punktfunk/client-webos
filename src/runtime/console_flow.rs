@@ -210,12 +210,10 @@ pub(super) fn run(
                 use crate::platform::webos::input::RemoteKey;
                 let ev = match key {
                     RemoteKey::Back => MenuEvent::Back,
-                    // Green and Red make the shell's Secondary/Tertiary REACHABLE from a
-                    // Magic Remote at all: the library screen puts Collections on Secondary
-                    // and Options — the whole host menu — on Tertiary, and unlike the home
-                    // screen it has no d-pad fallback.
+                    // A Magic Remote has no Y, X or ⧉: its colour keys stand in for them.
                     RemoteKey::Red => MenuEvent::Secondary,
                     RemoteKey::Green => MenuEvent::Tertiary,
+                    RemoteKey::Yellow => MenuEvent::View,
                     // HDR calibration has no row in the shared shell, so Blue opens it.
                     RemoteKey::Blue if !console.editing() => {
                         if crate::core::caps::video_caps().hdr {
