@@ -177,14 +177,14 @@ MANIFEST (crate version — SPDX license — source)
   parking_lot_core 0.9.12 — MIT OR Apache-2.0 — https://github.com/Amanieu/parking_lot
   pem 4.0.0 — MIT — https://github.com/jcreekmore/pem-rs.git
   percent-encoding 2.3.2 — MIT OR Apache-2.0 — https://github.com/servo/rust-url/
-  pf-bitstream 0.49.0 — MIT OR Apache-2.0 — https://git.unom.io/unom/punktfunk
-  pf-client-core 0.49.0 — MIT OR Apache-2.0 — https://git.unom.io/unom/punktfunk
-  pf-console-app 0.49.0 — MIT OR Apache-2.0 — https://git.unom.io/unom/punktfunk
-  pf-console-ui 0.49.0 — MIT OR Apache-2.0 — https://git.unom.io/unom/punktfunk
-  pf-invite 0.49.0 — MIT OR Apache-2.0
-  pf-l10n 0.49.0 — MIT OR Apache-2.0 — https://git.unom.io/unom/punktfunk
-  pf-update-check 0.49.0 — MIT OR Apache-2.0 — https://git.unom.io/unom/punktfunk
-  pf-video-codec 0.49.0 — MIT OR Apache-2.0
+  pf-bitstream 1.0.0 — MIT OR Apache-2.0 — https://git.unom.io/unom/punktfunk
+  pf-client-core 1.0.0 — MIT OR Apache-2.0 — https://git.unom.io/unom/punktfunk
+  pf-console-app 1.0.0 — MIT OR Apache-2.0 — https://git.unom.io/unom/punktfunk
+  pf-console-ui 1.0.0 — MIT OR Apache-2.0 — https://git.unom.io/unom/punktfunk
+  pf-invite 1.0.0 — MIT OR Apache-2.0
+  pf-l10n 1.0.0 — MIT OR Apache-2.0 — https://git.unom.io/unom/punktfunk
+  pf-update-check 1.0.0 — MIT OR Apache-2.0 — https://git.unom.io/unom/punktfunk
+  pf-video-codec 1.0.0 — MIT OR Apache-2.0
   pin-project 1.2.0 — Apache-2.0 OR MIT — https://github.com/taiki-e/pin-project
   pin-project-internal 1.2.0 — Apache-2.0 OR MIT — https://github.com/taiki-e/pin-project
   pin-project-lite 0.2.17 — Apache-2.0 OR MIT — https://github.com/taiki-e/pin-project-lite
@@ -197,7 +197,7 @@ MANIFEST (crate version — SPDX license — source)
   prettyplease 0.3.0 — MIT OR Apache-2.0 — https://github.com/dtolnay/prettyplease
   proc-macro2 1.0.107 — MIT OR Apache-2.0 — https://github.com/dtolnay/proc-macro2
   proc-macro2-diagnostics 0.10.1 — MIT/Apache-2.0 — https://github.com/SergioBenitez/proc-macro2-diagnostics
-  punktfunk-core 0.49.0 — MIT OR Apache-2.0 — https://git.unom.io/unom/punktfunk
+  punktfunk-core 1.0.0 — MIT OR Apache-2.0 — https://git.unom.io/unom/punktfunk
   pxfm 0.1.30 — BSD-3-Clause OR Apache-2.0 — https://github.com/awxkee/pxfm
   quinn 0.11.11 — MIT OR Apache-2.0 — https://github.com/quinn-rs/quinn
   quinn-proto 0.11.18 — MIT OR Apache-2.0 — https://github.com/quinn-rs/quinn
@@ -311,14 +311,14 @@ Crates whose package did not embed a license file (SPDX + source only)
   dioxus-rsx 0.7.10 — MIT OR Apache-2.0 — https://github.com/DioxusLabs/dioxus/
   dioxus-signals 0.7.10 — MIT OR Apache-2.0 — https://github.com/DioxusLabs/dioxus/
   generational-box 0.7.10 — MIT OR Apache-2.0 — https://github.com/DioxusLabs/dioxus/
-  pf-bitstream 0.49.0 — MIT OR Apache-2.0 — https://git.unom.io/unom/punktfunk
-  pf-client-core 0.49.0 — MIT OR Apache-2.0 — https://git.unom.io/unom/punktfunk
-  pf-console-app 0.49.0 — MIT OR Apache-2.0 — https://git.unom.io/unom/punktfunk
-  pf-invite 0.49.0 — MIT OR Apache-2.0
-  pf-l10n 0.49.0 — MIT OR Apache-2.0 — https://git.unom.io/unom/punktfunk
-  pf-update-check 0.49.0 — MIT OR Apache-2.0 — https://git.unom.io/unom/punktfunk
-  pf-video-codec 0.49.0 — MIT OR Apache-2.0
-  punktfunk-core 0.49.0 — MIT OR Apache-2.0 — https://git.unom.io/unom/punktfunk
+  pf-bitstream 1.0.0 — MIT OR Apache-2.0 — https://git.unom.io/unom/punktfunk
+  pf-client-core 1.0.0 — MIT OR Apache-2.0 — https://git.unom.io/unom/punktfunk
+  pf-console-app 1.0.0 — MIT OR Apache-2.0 — https://git.unom.io/unom/punktfunk
+  pf-invite 1.0.0 — MIT OR Apache-2.0
+  pf-l10n 1.0.0 — MIT OR Apache-2.0 — https://git.unom.io/unom/punktfunk
+  pf-update-check 1.0.0 — MIT OR Apache-2.0 — https://git.unom.io/unom/punktfunk
+  pf-video-codec 1.0.0 — MIT OR Apache-2.0
+  punktfunk-core 1.0.0 — MIT OR Apache-2.0 — https://git.unom.io/unom/punktfunk
   skia-bindings 0.158.0 — MIT — https://github.com/rust-skia/rust-skia
   skia-safe 0.158.0 — MIT — https://github.com/rust-skia/rust-skia
   subsecond 0.7.10 — MIT OR Apache-2.0 — https://git.unom.io/unom/punktfunk
@@ -7629,7 +7629,7 @@ DEALINGS IN THE SOFTWARE.
 
 
 ----------------------------------------------------------------------------
-The following license (LUCIDE-LICENSE) applies to: pf-console-ui 0.49.0
+The following license (LUCIDE-LICENSE) applies to: pf-console-ui 1.0.0
 ----------------------------------------------------------------------------
 ISC License
 
@@ -7649,7 +7649,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 
 ----------------------------------------------------------------------------
-The following license (KENNEY-LICENSE) applies to: pf-console-ui 0.49.0
+The following license (KENNEY-LICENSE) applies to: pf-console-ui 1.0.0
 ----------------------------------------------------------------------------
 Kenney Input Prompts 1.5 — the controller outlines of the console's device marks
 (`PAD_*` in crates/client/pf-console-ui/src/icons.rs) are refit from the pack's

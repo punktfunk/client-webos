@@ -12,6 +12,7 @@ use pf_console_app::service::{Client, Service};
 use pf_console_ui::{
     Console, ConsoleEntry, ConsoleHandles, ConsoleOptions, Device, InputSource, Key, PadTestState, Platform, Viewport,
 };
+use punktfunk_core::client::PqPin;
 
 use super::cues::{self, Cues};
 use super::*;
@@ -74,7 +75,8 @@ pub(super) fn run(
         device: Device {
             platform: Platform::WebOS,
             name: super::DEVICE_NAME.into(),
-            code: pf_client_core::trust::device_code(identity),
+            // Core reports it once a host holds a request.
+            code: None,
             version: format!("{} \u{b7} core {}", crate::core::VERSION, env!("PF_CORE_VERSION")),
             system_keyboard: false,
             tv: true,
@@ -174,7 +176,7 @@ pub(super) fn run(
         let frame_start = Instant::now();
         if QUIT_REQUESTED.load(Ordering::Relaxed) {
             tracing::warn!("SIGTERM/SIGINT received in the console");
-            break 'ui UiOutcome::Quit(exit_plan(&service, identity, streamed));
+            break 'ui UiOutcome::Quit(exit_plan(&service, streamed));
         }
         // Captured, or webOS kills the app rather than backgrounding it.
         if home_key_fired(&mut home_held) {
@@ -183,7 +185,7 @@ pub(super) fn run(
         // A held/root-level Back arrives as the discrete EXIT key, not as a long Back.
         if exit_gesture_fired(&mut exit_held) {
             tracing::info!("console: EXIT gesture — quitting app");
-            break 'ui UiOutcome::Quit(exit_plan(&service, identity, streamed));
+            break 'ui UiOutcome::Quit(exit_plan(&service, streamed));
         }
         // webOS is documented to hand back a drawable that is not the window it was asked for
         // (handoff trap 10), while SDL reports pointer events in WINDOW coordinates. The shell
@@ -218,7 +220,7 @@ pub(super) fn run(
                     RemoteKey::Blue if !console.editing() => {
                         if crate::core::caps::video_caps().hdr {
                             tracing::info!("console: opening HDR calibration");
-                            break 'ui UiOutcome::Calibrate(exit_plan(&service, identity, streamed));
+                            break 'ui UiOutcome::Calibrate(exit_plan(&service, streamed));
                         }
                         handles
                             .console
@@ -233,7 +235,7 @@ pub(super) fn run(
             match event {
                 Event::Quit { .. } => {
                     tracing::info!("quit during the console");
-                    break 'ui UiOutcome::Quit(exit_plan(&service, identity, streamed));
+                    break 'ui UiOutcome::Quit(exit_plan(&service, streamed));
                 }
                 Event::GamepadAdded { which, .. } => {
                     if open_pads.add(game_controller, which).is_some() {
@@ -369,18 +371,22 @@ pub(super) fn run(
                     title,
                     preset,
                     profile,
+                    take_over,
                 } => {
                     let overrides = launch.as_deref().and_then(|id| service.game_overrides(&fp_hex, id));
                     let want = Launch {
+                        advert_pq: service.advertised_pq(&fp_hex),
                         addr,
                         port,
                         fp_hex,
                         launch,
+                        title,
                         preset,
                         profile,
+                        take_over,
                         overrides,
                     };
-                    let where_ = format!("{title} on {}:{}", want.addr, want.port);
+                    let where_ = format!("{} on {}:{}", want.title, want.addr, want.port);
                     match start_launch(&store, identity, game_controller, want) {
                         Ok(started) => {
                             tracing::info!("console: launching {where_}");
@@ -415,7 +421,7 @@ pub(super) fn run(
                 }
                 OverlayAction::Quit => {
                     tracing::info!("console: quit");
-                    break 'ui UiOutcome::Quit(exit_plan(&service, identity, streamed));
+                    break 'ui UiOutcome::Quit(exit_plan(&service, streamed));
                 }
                 // SDL owns the clipboard and it lives on this thread, which is why this is an
                 // action rather than a bus command.
@@ -427,8 +433,8 @@ pub(super) fn run(
             }
         }
 
-        if connect.as_ref().is_some_and(|(h, ..)| h.take_pending()) {
-            console.session_phase(SessionPhase::AwaitingApproval);
+        if let Some(code) = connect.as_ref().and_then(|(h, ..)| h.take_pending()) {
+            console.session_phase(SessionPhase::AwaitingApproval(&code));
         }
         // The handshake landed: a failure goes straight to the streaming loop, which brings the
         // reason back here; a success waits out its first frame with the shell still drawing.
@@ -458,7 +464,7 @@ pub(super) fn run(
                         target,
                         settings,
                         gamepad_auto,
-                        exit_plan: exit_plan(&service, identity, streamed),
+                        exit_plan: exit_plan(&service, streamed),
                     }));
                 }
             }
@@ -470,7 +476,7 @@ pub(super) fn run(
             let r = reveal.take().expect("just checked");
             super::stream::live::log_reveal(r.since.elapsed());
             // This host is the one streamed last from here on, so a quit mid-stream acts on it.
-            let plan = exit_plan(&service, identity, Some(r.target.fingerprint));
+            let plan = exit_plan(&service, Some(r.target.fingerprint));
             break 'ui UiOutcome::Launch(Box::new(ConnectOutcome {
                 connected: Ok(r.connected),
                 target: r.target,
@@ -601,9 +607,14 @@ struct Launch {
     addr: String,
     port: u16,
     fp_hex: String,
+    /// The ML-DSA-87 fingerprint in the host's advert, for a host with no record.
+    advert_pq: Option<[u8; 32]>,
     launch: Option<String>,
+    /// What was picked: the game that `launch` names, else the host.
+    title: String,
     preset: Option<String>,
     profile: Option<String>,
+    take_over: bool,
     overrides: Option<pf_client_core::library::GameOverrides>,
 }
 
@@ -661,15 +672,19 @@ fn start_launch(
     Ok((handle, target, settings, gamepad_auto))
 }
 
-/// The dial for a launch: the resolved record's name and ML-DSA-87 pin, else the pin the shell
-/// handed back. Fails for a host this TV has no pin for.
+/// The dial for a launch: the resolved record's name, else the pin the shell handed back, and the
+/// ML-DSA-87 pin of the record that name has. Only a host with no record is held to its advert's:
+/// anything on the network can send one. Fails for a host this TV has no pin for.
 fn launch_target(state: &store::Persisted, want: Launch) -> Result<ConnectTarget> {
     let Launch {
         addr,
         port,
         fp_hex,
+        advert_pq,
         launch,
+        title,
         profile,
+        take_over,
         overrides,
         ..
     } = want;
@@ -682,10 +697,15 @@ fn launch_target(state: &store::Persisted, want: Launch) -> Result<ConnectTarget
         host: addr,
         port,
         fingerprint,
-        pq: known.and_then(|h| h.pq()),
-        saved: state.named(&fingerprint).is_some(),
+        pq: match state.named(&fingerprint) {
+            Some(host) => host.pq(),
+            None => advert_pq.map(PqPin::Pending),
+        },
+        host_name: known.map_or_else(|| title.clone(), |h| h.name.clone()),
         launch,
+        title,
         profile,
+        take_over,
         overrides,
     })
 }
@@ -721,11 +741,7 @@ fn start_entry(service: &Service, store: &ConsoleStore, first: bool) -> ConsoleE
 /// answered its last reachability check — a host already down costs the whole budget on a
 /// connection that cannot complete. The plan names the host; its certificates are read when it
 /// fires.
-fn exit_plan(
-    service: &Service,
-    identity: &(String, String),
-    host: Option<[u8; 32]>,
-) -> Option<crate::services::power::ExitPlan> {
+fn exit_plan(service: &Service, host: Option<[u8; 32]>) -> Option<crate::services::power::ExitPlan> {
     let state = service.store.snapshot();
     let known = state.named(&host?)?;
     known.exit_action.action_id()?;
@@ -736,7 +752,6 @@ fn exit_plan(
     Some(crate::services::power::ExitPlan {
         addr: known.addr.clone(),
         mgmt_port: known.mgmt_port.unwrap_or(crate::services::library::DEFAULT_MGMT_PORT),
-        identity: identity.clone(),
         // Required, not merely pinned-if-known: a power action is the last request to send to
         // an unverified peer, and an unpaired host would refuse it anyway.
         name: known.fingerprint()?,
@@ -744,8 +759,8 @@ fn exit_plan(
     })
 }
 
-/// The pad as the shared synthesizer reads it: face buttons, shoulders, Start, the left stick in
-/// wire units, and the d-pad.
+/// The pad as the shared synthesizer reads it: face buttons, shoulders, ☰, ⧉, the triggers, the
+/// left stick in wire units, and the d-pad.
 fn pad_sample(slot: &pads::Slot) -> MenuSample {
     use sdl3::gamepad::{Axis, Button};
     let pad = &slot.pad;
@@ -759,7 +774,10 @@ fn pad_sample(slot: &pads::Slot) -> MenuSample {
             pad.button(Button::LeftShoulder),
             pad.button(Button::RightShoulder),
             pad.button(Button::Start),
+            pad.button(Button::Back),
         ],
+        // One that is only a button reads 0 or `i16::MAX`.
+        triggers: [pad.axis(Axis::TriggerLeft), pad.axis(Axis::TriggerRight)],
         lx: pad.axis(Axis::LeftX),
         // SDL already reports +y as down, which is what the synthesizer expects.
         ly: pad.axis(Axis::LeftY),
@@ -773,8 +791,9 @@ fn pad_sample(slot: &pads::Slot) -> MenuSample {
 }
 
 /// Every open pad folded into the one sample the synthesizer steps: buttons and d-pad OR'd,
-/// the stick from whichever is furthest off centre. Two pads pushing at once read as one hand
-/// instead of cancelling, and one `MenuNav` keeps one repeat clock.
+/// each trigger from whichever pulls it furthest, the stick from whichever is furthest off
+/// centre. Two pads pushing at once read as one hand instead of cancelling, and one `MenuNav`
+/// keeps one repeat clock.
 fn merge_samples(samples: impl Iterator<Item = MenuSample>) -> MenuSample {
     let mut out = MenuSample::default();
     let mut best = -1i64;
@@ -784,6 +803,9 @@ fn merge_samples(samples: impl Iterator<Item = MenuSample>) -> MenuSample {
         }
         for (o, b) in out.dpad.iter_mut().zip(s.dpad) {
             *o |= b;
+        }
+        for (o, t) in out.triggers.iter_mut().zip(s.triggers) {
+            *o = (*o).max(t);
         }
         let mag = i64::from(s.lx).pow(2) + i64::from(s.ly).pow(2);
         if mag > best {
@@ -969,11 +991,10 @@ mod tests {
     use super::*;
     use punktfunk_core::input::gamepad as wire;
 
-    /// A launch dials on the ML-DSA-87 pin its record holds; a host known only by the shell's
-    /// pin has none.
+    /// A launch dials on the ML-DSA-87 pin its record holds. Only a host with no record is held to
+    /// its advert's.
     #[test]
     fn a_launch_target_carries_the_records_pin() {
-        use punktfunk_core::client::PqPin;
         let mut host = crate::core::model::KnownHost {
             shared: pf_client_core::trust::KnownHost {
                 addr: "10.0.0.2".into(),
@@ -992,18 +1013,22 @@ mod tests {
             addr: "10.0.0.2".into(),
             port: 47_989,
             fp_hex,
+            advert_pq: Some([0x44; 32]),
             launch: None,
+            title: "Desk".into(),
             preset: None,
             profile: None,
+            take_over: false,
             overrides: None,
         };
         let target = launch_target(&state, want("11".repeat(32))).expect("a paired host");
         assert_eq!(
-            (target.fingerprint, target.pq, target.saved),
-            ([0x11; 32], Some(PqPin::Confirmed([0x22; 32])), true)
+            (target.fingerprint, target.pq),
+            ([0x11; 32], Some(PqPin::Confirmed([0x22; 32])))
         );
         let target = launch_target(&state, want("33".repeat(32))).expect("the shell's pin");
-        assert_eq!((target.fingerprint, target.pq, target.saved), ([0x33; 32], None, false));
+        let advert = Some(PqPin::Pending([0x44; 32]));
+        assert_eq!((target.fingerprint, target.pq), ([0x33; 32], advert));
     }
 
     #[test]
@@ -1021,12 +1046,40 @@ mod tests {
         assert!(state.axes[4].1 < 0.5 && state.axes[5].1 > 0.5);
     }
 
+    /// ⧉ on one pad and a pulled trigger on another both reach the console, and the held trigger
+    /// repeats though the first pad's own is at rest.
+    #[test]
+    fn view_and_the_triggers_of_any_pad_reach_the_console() {
+        use pf_client_core::menu_nav::MENU_REPEAT_DELAY;
+        let mut view = MenuSample::default();
+        view.buttons[7] = true;
+        let pull = |triggers| MenuSample {
+            triggers,
+            ..MenuSample::default()
+        };
+        let (mut nav, mut out, now) = (MenuNav::new(), Vec::new(), Instant::now());
+        let mut poll = |samples: [MenuSample; 2], at| {
+            out.clear();
+            nav.poll(&merge_samples(samples.into_iter()), at, &mut out);
+            out.clone()
+        };
+        let idle = MenuSample::default();
+        assert_eq!(poll([idle, idle], now), []);
+        assert_eq!(
+            poll([view, pull([i16::MAX, 0])], now),
+            [MenuEvent::View, MenuEvent::PageBack]
+        );
+        assert_eq!(poll([idle, pull([0, i16::MAX])], now), [MenuEvent::PageForward]);
+        let held = now + MENU_REPEAT_DELAY;
+        assert_eq!(poll([idle, pull([0, i16::MAX])], held), [MenuEvent::PageForward]);
+    }
+
     #[test]
     fn the_pads_move_no_menu_while_the_test_is_on() {
         let (mut nav, mut last, mut out, now) = (MenuNav::new(), None, Vec::new(), Instant::now());
         let idle = MenuSample::default();
         let b = MenuSample {
-            buttons: [false, true, false, false, false, false, false],
+            buttons: [false, true, false, false, false, false, false, false],
             ..MenuSample::default()
         };
         let held_b = PadReading {

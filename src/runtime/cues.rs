@@ -28,7 +28,8 @@ const AWAKE: Duration = Duration::from_secs(30);
 /// Whether the hand on this pad is doing something.
 pub(super) fn moves(s: &MenuSample) -> bool {
     let stick = s.lx.unsigned_abs().max(s.ly.unsigned_abs());
-    stick > MENU_DEADZONE || s.buttons.contains(&true) || s.dpad.contains(&true)
+    let trigger = s.triggers.iter().any(|t| t.unsigned_abs() > MENU_DEADZONE);
+    stick > MENU_DEADZONE || trigger || s.buttons.contains(&true) || s.dpad.contains(&true)
 }
 
 /// A cue on one pad's motors.
@@ -174,6 +175,9 @@ mod tests {
         assert!(moves(&s));
         s.dpad[2] = false;
         s.ly = i16::MIN;
+        assert!(moves(&s));
+        s.ly = 0;
+        s.triggers[1] = i16::MAX;
         assert!(moves(&s));
     }
 }
