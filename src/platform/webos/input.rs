@@ -239,15 +239,15 @@ impl RemoteKeys {
         }
     }
 
-    /// Exactly one press per physical press (for menus). A release with no press counts as the
-    /// press: a loop entered mid-press never saw the key go down (happens on stream return,
-    /// where the stream loop ate the key-down and only key-up reaches the menu).
+    /// Exactly one press per physical press (for menus). Back's release with no press counts as
+    /// the press: on stream return the stream loop ate the key-down and only key-up reaches the
+    /// menu. A colour key's does not: its press was the stream's, where it has another meaning.
     pub fn press(&mut self, event: &sdl3::event::Event) -> Option<RemoteKey> {
         self.forget_on_focus_loss(event);
         let (key, down) = raw_edge(event)?;
         let held = &mut self.held[key.index()];
-        // Unheld either way: a fresh press, or an orphan release (see the doc above).
-        let fire = !*held;
+        // Unheld: a fresh press, or Back's orphan release (see the doc above).
+        let fire = !*held && (down || key == RemoteKey::Back);
         *held = down;
         fire.then_some(key)
     }
@@ -334,12 +334,18 @@ mod remote_keys_tests {
         );
     }
 
-    /// A loop entered mid-press (stream ate the key-down) sees only release and must act on it.
+    /// A loop entered mid-press (stream ate the key-down) sees only the release. Back acts on it, a
+    /// colour key does not.
     #[test]
     fn an_orphan_release_is_the_press() {
         let mut keys = RemoteKeys::default();
         assert_eq!(keys.press(&back(false)), Some(RemoteKey::Back));
         assert_eq!(keys.press(&back(false)), Some(RemoteKey::Back), "still orphaned");
+        assert_eq!(
+            keys.press(&key(RemoteKey::Yellow as u16, false)),
+            None,
+            "the stream's press"
+        );
     }
 
     /// Stream mirrors held keys to host; needs both edges, one each, or auto-repeat re-presses.

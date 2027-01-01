@@ -18,7 +18,7 @@ use crate::core::model::{AudioRoutePref, CodecPref, ExitAction, GamepadType, Hdr
 use crate::core::settings::{default_document, ConsoleSettings, TvSettings};
 use crate::core::VERSION;
 use crate::services::paths::app_dir;
-use crate::services::store::{load_or_create_identity, pq_identity_or_log as pq_identity, save, Persisted};
+use crate::services::store::{load_or_create_identity, pq_identity, save, Persisted};
 use crate::services::tv_store::load;
 
 /// The document with no trailing newline, as the store writes it.
@@ -356,7 +356,7 @@ fn a_usable_identity_is_read_not_rewritten() {
         }
         let (cert, key) = load_or_create_identity().unwrap();
         assert_eq!((cert.as_bytes(), key.as_bytes()), (IDENTITY[0].1, IDENTITY[1].1));
-        let (cert, key) = pq_identity().expect("the ML-DSA-87 pair loads");
+        let (cert, key) = pq_identity();
         assert_eq!((cert.as_bytes(), key.as_bytes()), (IDENTITY[2].1, IDENTITY[3].1));
 
         for (name, bytes) in IDENTITY {

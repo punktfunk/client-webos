@@ -28,8 +28,8 @@ impl PendingConnect {
         self.handle.as_ref().is_none_or(std::thread::JoinHandle::is_finished)
     }
 
-    /// `true` once: the host's operator is deciding about this TV.
-    fn take_pending(&self) -> bool {
+    /// Once, while the host's operator decides about this TV: the code that operator sees.
+    fn take_pending(&self) -> Option<String> {
         self.attempt.take_pending()
     }
 
@@ -134,14 +134,14 @@ fn spawn_connect(
     settings: store::Settings,
     waits_for_approval: bool,
 ) -> Result<PendingConnect> {
-    let (host, port, fp, pq, saved, launch, profile, overrides) = (
+    let (host, port, fp, pq, launch, profile, take_over, overrides) = (
         target.host,
         target.port,
         target.fingerprint,
         target.pq,
-        target.saved,
         target.launch,
         target.profile,
+        target.take_over,
         target.overrides,
     );
     let attempt = std::sync::Arc::new(session::ConnectAttempt::default());
@@ -172,9 +172,9 @@ fn spawn_connect(
                     device_name: DEVICE_NAME.into(),
                     pin: Some(fp),
                     pq,
-                    offer_pq: saved,
                     launch,
                     profile,
+                    take_over,
                     // The Connecting card and the reconnect toast both cancel it.
                     timeout: crate::services::budget::CONNECT,
                     waits_for_approval,

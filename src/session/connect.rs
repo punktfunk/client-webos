@@ -25,8 +25,8 @@ pub struct ConnectAttempt {
     state: Arc<std::sync::Mutex<AttemptState>>,
     /// Ends the dial in core, which a wait for the host's operator needs.
     cancelled: Arc<AtomicBool>,
-    /// The host said its operator is deciding, and nobody read it yet.
-    pending: Arc<AtomicBool>,
+    /// The code the host lists this TV under while its operator decides, until it is read.
+    pending: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 #[derive(Default)]
@@ -45,9 +45,9 @@ impl ConnectAttempt {
         state.media_started.then(crate::platform::webos::ndl::suspend_loads)
     }
 
-    /// `true` once: the host's operator is deciding about this TV.
-    pub fn take_pending(&self) -> bool {
-        self.pending.swap(false, Ordering::Relaxed)
+    /// Once, while the host's operator decides about this TV: the code that operator sees.
+    pub fn take_pending(&self) -> Option<String> {
+        self.pending.lock().expect("connect attempt poisoned").take()
     }
 
     /// What this attempt's dial changed of the host's ML-DSA-87 pin, once it has dialled.
@@ -233,11 +233,8 @@ pub struct ConnectParams {
     pub device_name: String,
     /// Trusted host fingerprint from a prior pairing; `None` = trust-on-first-use.
     pub pin: Option<[u8; 32]>,
-    /// The host's ML-DSA-87 pin its record holds.
+    /// The ML-DSA-87 pin the host is held to. `None` holds it to `pin`.
     pub pq: Option<PqPin>,
-    /// Whether the dial offers this TV's ML-DSA-87 identity, or dials on it once the host holds
-    /// it: only when a saved record names the host, so the pin the host answers with is kept.
-    pub offer_pq: bool,
     /// Game/app handle for the host to launch once the session is up.
     pub launch: Option<String>,
     /// Handshake budget.
@@ -259,6 +256,8 @@ pub struct ConnectParams {
     pub display_hdr: quic::HdrMeta,
     /// The host profile to play as; `None` lets the host choose.
     pub profile: Option<String>,
+    /// Take the profile over from whoever streams it.
+    pub take_over: bool,
     /// The role or monitor the preset asks the host for; `None` takes the host card's pick.
     pub screen_wish: Option<quic::v2::hello::ScreenWish>,
 }
@@ -339,13 +338,8 @@ impl Negotiated {
 }
 
 /// Runs the handshake. Everything wire-facing has already been clamped by [`Negotiated::clamp`].
-/// A confirmed ML-DSA-87 pin with no identity to dial it on fails as `PairAgain`.
+/// The dial shows this TV's ML-DSA-87 identity and takes the host's ML-DSA-87 certificate alone.
 fn dial(params: &ConnectParams, negotiated: &Negotiated, attempt: &ConnectAttempt) -> Result<NativeClient> {
-    let identity = params
-        .offer_pq
-        .then(crate::services::store::pq_identity_or_log)
-        .flatten();
-    let pq = pf_client_core::trust::pq_trust_of(identity, params.pq).context("connect")?;
     NativeClient::connect(punktfunk_core::client::ConnectParams {
         compositor: params.compositor,
         // Session-default pad kind; this client drives one pad (index 0), so it equals a
@@ -379,8 +373,9 @@ fn dial(params: &ConnectParams, negotiated: &Negotiated, attempt: &ConnectAttemp
         pin: params.pin,
         identity: Some(params.identity.clone()),
         name: Some(params.device_name.clone()),
-        pq,
+        pq: Some(crate::services::store::pq_trust(params.pq)),
         profile: params.profile.clone(),
+        take_over: params.take_over,
         screen_wish: params.screen_wish.clone(),
         // LG's video path reads every stream as studio range, and NDL has no range to set.
         studio_range: true,
@@ -389,7 +384,9 @@ fn dial(params: &ConnectParams, negotiated: &Negotiated, attempt: &ConnectAttemp
         on_pq_pin: Some(attempt.keeps_pin()),
         on_pending: params.waits_for_approval.then(|| {
             let pending = attempt.pending.clone();
-            let hook: Arc<dyn Fn() + Send + Sync> = Arc::new(move || pending.store(true, Ordering::Relaxed));
+            let hook: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |code| {
+                *pending.lock().expect("connect attempt poisoned") = Some(code);
+            });
             hook
         }),
         ..punktfunk_core::client::ConnectParams::new(&params.host, params.port, params.mode, params.timeout)

@@ -131,8 +131,6 @@ impl App {
         crate::platform::webos::input::mute_unused_events();
 
         let identity = store::load_or_create_identity().context("load_or_create_identity")?;
-        // Made here, before any worker asks for it. Without it this TV stays on P-256.
-        store::pq_identity_or_log();
         let fonts = pf_console_ui::theme::build_fonts().context("overlay fonts")?;
         Ok(Self {
             console_gl: None,
@@ -163,6 +161,8 @@ impl App {
         gamepad_auto: bool,
     ) -> Result<StreamOutcome> {
         let mut target = target.clone();
+        // Only the launch itself takes a profile over, never a redial.
+        target.take_over = false;
         let mut first_dial = Some(first_dial);
         let mut connect_thread: Option<PendingConnect> = None;
         let mut budget = Redial::default();

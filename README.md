@@ -56,7 +56,8 @@ This repo is only the webOS-specific client: a host for Punktfunk's shared contr
   frame rate, bitrate, codec, HDR, audio, controller) bound to a game, picked per launch, or
   set as a host's default. The same profiles every other client edits.
 - **Interface** — Punktfunk's shared controller UI, the same one the desktop and Android clients
-  use. Driven by a game pad, the Magic Remote, or a keyboard and mouse.
+  use. Driven by a game pad, the Magic Remote, or a keyboard and mouse. The remote's **Yellow**
+  button opens the search on Games.
 - **Input** — Magic Remote pointer, gamepads, USB keyboard and mouse. Mouse mode Desktop
   (absolute pointing, the default) or Capture, set globally or per profile; the Red button
   right-clicks.
